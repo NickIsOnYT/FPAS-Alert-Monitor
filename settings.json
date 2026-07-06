@@ -14,5 +14,4 @@
     "AUTO_CLOSE_SEC": 0,
     "FLIP_INTERVAL_SEC": 12,
     "ENABLE_TTS": true,
-    "TTS_ENGINE": "gTTS"
 }
