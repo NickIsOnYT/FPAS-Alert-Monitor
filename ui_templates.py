@@ -16,6 +16,7 @@ DEFAULT_SETTINGS = {
     "FLIP_INTERVAL_SEC": 7,
     "PLAY_ALERT_TONE": True,
     "ENABLE_TTS": True,
+    "TTS_ENGINE": "pyttsx3",
     "ALERT_TONE_PATH": "alert_tone.wav",
     "TTS_VOICE_INDEX": 0,
     "TTS_RATE": 165,
@@ -50,7 +51,7 @@ class SettingsMenuWindow(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("FOSSWARN Alert Monitor - Configuration Setup")
-        self.geometry("580x620")
+        self.geometry("580x640")
         self.resizable(False, False)
         self.confirmed_start = False
         
@@ -71,8 +72,58 @@ class SettingsMenuWindow(tk.Tk):
         self.style.map("TCombobox", fieldbackground=[("readonly", "#252529")], foreground=[("readonly", "#ffffff")])
         self.style.configure("TButton", background="#2d2d34", foreground="#ffffff", bordercolor="#3f3f46", font=("Arial", 10, "bold"))
         
+        self._discover_system_voices()
         self._build_ui()
+        self._update_voice_dropdown_options()
         
+    def _discover_system_voices(self):
+        """Enumerate system voices for both active engine pools to populate dropdown options."""
+        self.pyttsx3_options = []
+        self.winrt_options = []
+        
+        # 1. Probe pyttsx3 / SAPI5 Desktop Voices
+        try:
+            import pyttsx3
+            engine = pyttsx3.init()
+            voices = engine.getProperty('voices')
+            for idx, v in enumerate(voices):
+                self.pyttsx3_options.append(f"{idx}: {v.name}")
+        except Exception as e:
+            print(f"[-] Pyttsx3 discovery alert: {e}")
+            self.pyttsx3_options = ["0: Default System SAPI5"]
+
+        if not self.pyttsx3_options:
+            self.pyttsx3_options = ["0: Default System SAPI5"]
+
+        # 2. Probe Native Windows Runtime (WinRT) Universal Voices
+        try:
+            import winrt.windows.media.speechsynthesis as tts
+            all_v = tts.SpeechSynthesizer.all_voices
+            for idx, v in enumerate(all_v):
+                self.winrt_options.append(f"{idx}: {v.display_name} [{v.language}]")
+        except Exception as e:
+            print(f"[-] WinRT discovery alert: {e}")
+            self.winrt_options = ["0: Default WinRT Media Voice"]
+
+        if not self.winrt_options:
+            self.winrt_options = ["0: Default WinRT Media Voice"]
+
+    def _update_voice_dropdown_options(self, event=None):
+        """Fires when engine selection changes to rebuild index items safely."""
+        selected_engine = self.combo_engine.get()
+        if selected_engine == "WinRT":
+            options = self.winrt_options
+        else:
+            options = self.pyttsx3_options
+            
+        self.combo_voice['values'] = options
+        
+        saved_idx = self.settings.get("TTS_VOICE_INDEX", 0)
+        if saved_idx < len(options):
+            self.combo_voice.current(saved_idx)
+        else:
+            self.combo_voice.current(0)
+
     def _build_ui(self):
         main_frame = ttk.Frame(self, padding="15")
         main_frame.pack(fill=tk.BOTH, expand=True)
@@ -133,15 +184,20 @@ class SettingsMenuWindow(tk.Tk):
         self.var_tts = tk.BooleanVar(value=self.settings.get("ENABLE_TTS", True))
         ttk.Checkbutton(audio_frame, text="Enable TTS Voice Reading", variable=self.var_tts).grid(row=1, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
         
-        ttk.Label(audio_frame, text="Audio File Path:").grid(row=2, column=0, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="TTS Engine:").grid(row=2, column=0, sticky=tk.W, padx=5, pady=4)
+        self.combo_engine = ttk.Combobox(audio_frame, values=["pyttsx3", "WinRT"], width=12, state="readonly")
+        self.combo_engine.set(self.settings.get("TTS_ENGINE", "pyttsx3"))
+        self.combo_engine.grid(row=2, column=1, padx=5, pady=4)
+        self.combo_engine.bind("<<ComboboxSelected>>", self._update_voice_dropdown_options)
+        
+        ttk.Label(audio_frame, text="Audio File Path:").grid(row=3, column=0, sticky=tk.W, padx=5, pady=4)
         self.ent_tone_path = ttk.Entry(audio_frame, width=20)
         self.ent_tone_path.insert(0, self.settings["ALERT_TONE_PATH"])
-        self.ent_tone_path.grid(row=2, column=1, padx=5, pady=4)
+        self.ent_tone_path.grid(row=3, column=1, padx=5, pady=4)
         
-        ttk.Label(audio_frame, text="Fallback Voice Index:").grid(row=2, column=2, sticky=tk.W, padx=5, pady=4)
-        self.ent_voice = ttk.Entry(audio_frame, width=6)
-        self.ent_voice.insert(0, str(self.settings["TTS_VOICE_INDEX"]))
-        self.ent_voice.grid(row=2, column=3, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Active Voice Profile:").grid(row=3, column=2, sticky=tk.W, padx=5, pady=4)
+        self.combo_voice = ttk.Combobox(audio_frame, width=22, state="readonly")
+        self.combo_voice.grid(row=3, column=3, padx=5, pady=4)
         
         debug_frame = ttk.Frame(main_frame, padding="5")
         debug_frame.pack(fill=tk.X, pady=5)
@@ -163,8 +219,15 @@ class SettingsMenuWindow(tk.Tk):
             self.settings["AUTO_CLOSE_SEC"] = int(self.ent_close.get())
             self.settings["PLAY_ALERT_TONE"] = self.var_tone.get()
             self.settings["ENABLE_TTS"] = self.var_tts.get()
+            self.settings["TTS_ENGINE"] = self.combo_engine.get()
             self.settings["ALERT_TONE_PATH"] = self.ent_tone_path.get()
-            self.settings["TTS_VOICE_INDEX"] = int(self.ent_voice.get())
+            
+            selected_voice_str = self.combo_voice.get()
+            if ":" in selected_voice_str:
+                self.settings["TTS_VOICE_INDEX"] = int(selected_voice_str.split(":")[0])
+            else:
+                self.settings["TTS_VOICE_INDEX"] = 0
+                
             self.settings["TEST_MODE"] = self.var_test.get()
             
             save_settings(self.settings)

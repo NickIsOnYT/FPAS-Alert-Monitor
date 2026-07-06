@@ -4,14 +4,15 @@ import os
 import re
 import requests
 import threading
+import asyncio
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from geopy.distance import distance
 
-# For dynamic runtime registry scanning
+# Required for handling background thread COM marshaling on Windows
 if os.name == 'nt':
-    import winreg
+    import pythoncom
 
 from ui_templates import trigger_visual_alert, load_settings, SettingsMenuWindow
 
@@ -23,6 +24,9 @@ SEEN_ALERTS_FILE = os.path.join(SCRIPT_DIR, "seen_alerts.json")
 
 ui_ready_event = threading.Event()
 active_ui_window = None
+
+def bridge_onecore_voices_runtime():
+    pass
 
 def check_audio_file():
     if CONFIG["PLAY_ALERT_TONE"]:
@@ -48,9 +52,115 @@ def clean_for_english_fallback(text):
     cleaned = re.sub(r'\s+', ' ', cleaned).strip()
     return cleaned if cleaned else "Localized international text log received."
 
+
+# ==================== WINRT TTS ENGINE PIPELINE ====================
+async def run_winrt_tts_async(alert_list):
+    import winrt.windows.media.speechsynthesis as tts
+    from winrt.windows.media.playback import MediaPlayer
+    
+    synth = tts.SpeechSynthesizer()
+    player = MediaPlayer()
+    all_voices = tts.SpeechSynthesizer.all_voices
+    total_alerts = len(alert_list)
+    
+    print(f"[*] WinRT Media Engine Active. Processing locales for {total_alerts} alerts...")
+    
+    for idx, alert in enumerate(alert_list):
+        target_lang = alert.get("language", "en").split("-")[0].lower()
+        matched_voice = None
+        
+        for v in all_voices:
+            if target_lang in v.language.lower() or target_lang in v.display_name.lower():
+                matched_voice = v
+                break
+                
+        event_str = alert['event']
+        loc_str = alert['location']
+        desc_str = alert['description']
+        inst_str = alert['instruction']
+        
+        if matched_voice:
+            synth.voice = matched_voice
+            print(f"    [+] WinRT Dynamic Match! Assigned: {matched_voice.display_name} [{matched_voice.language}].")
+        else:
+            fb_idx = CONFIG.get("TTS_VOICE_INDEX", 0)
+            if fb_idx < len(all_voices):
+                synth.voice = all_voices[fb_idx]
+            print(f"    [-] Locale {target_lang.upper()} missing. Applied base dropdown choice: {synth.voice.display_name}.")
+            
+        script = (
+            f"Alert {idx + 1} of {total_alerts}. "
+            f"Notification: {event_str} for {loc_str}. "
+            f"{desc_str}. {inst_str}."
+        )
+        
+        stream = await synth.synthesize_text_to_stream_async(script)
+        player.set_source(stream)
+        player.play()
+        
+        word_count = len(script.split())
+        await asyncio.sleep(max(3.0, (word_count / 2.5)))
+
+
+# ==================== LEGACY PYTTSX3 ENGINE PIPELINE ====================
+def run_pyttsx3_tts(alert_list):
+    import pyttsx3
+    engine = pyttsx3.init()
+    engine.setProperty('rate', CONFIG.get("TTS_RATE", 165))
+    engine.setProperty('volume', CONFIG.get("TTS_VOLUME", 1.0))
+    all_voices = engine.getProperty('voices')
+    
+    total_alerts = len(alert_list)
+    print(f"[*] pyttsx3 Engine Active. Processing locales for {total_alerts} alerts...")
+    
+    for idx, alert in enumerate(alert_list):
+        target_lang = alert.get("language", "en").split("-")[0].lower()
+        matched_voice_id = None
+        
+        for v in all_voices:
+            v_languages = [lang.lower() for lang in v.languages] if hasattr(v, 'languages') and v.languages else []
+            if target_lang in v_languages or target_lang in v.name.lower() or target_lang in v.id.lower():
+                matched_voice_id = v.id
+                break
+        
+        event_str = alert['event']
+        loc_str = alert['location']
+        desc_str = alert['description']
+        inst_str = alert['instruction']
+
+        if matched_voice_id:
+            engine.setProperty('voice', matched_voice_id)
+            print(f"    [+] SAPI5 Dynamic Match! Assigned {target_lang.upper()} driver configuration.")
+        else:
+            fb_idx = CONFIG.get("TTS_VOICE_INDEX", 0)
+            if fb_idx < len(all_voices):
+                engine.setProperty('voice', all_voices[fb_idx].id)
+                
+            event_str = clean_for_english_fallback(event_str)
+            loc_str = clean_for_english_fallback(loc_str)
+            desc_str = clean_for_english_fallback(desc_str)
+            inst_str = clean_for_english_fallback(inst_str)
+            print(f"    [-] Locale {target_lang.upper()} not found. Filtered translation using fallback index voice.")
+
+        script = (
+            f"Alert {idx + 1} of {total_alerts}. "
+            f"Notification: {event_str} for {loc_str}. "
+            f"{desc_str}. {inst_str}."
+        )
+        engine.say(script)
+        engine.runAndWait()
+
+
+# ==================== AUDIO WORKER EXECUTIVE SWITCHBOARD ====================
 def audio_alert_worker(alert_list):
     global active_ui_window
+    com_initialized = False
     try:
+        # Initialize COM runtime for this background thread to stop OLE exceptions
+        if os.name == 'nt':
+            pythoncom.CoInitialize()
+            com_initialized = True
+
         if CONFIG["PLAY_ALERT_TONE"]:
             play_sound(CONFIG["ALERT_TONE_PATH"])
             time.sleep(1.8)
@@ -59,48 +169,15 @@ def audio_alert_worker(alert_list):
             print("[*] TTS Engine skipped (disabled via preferences).")
             return
 
-        import pyttsx3
-        engine = pyttsx3.init()
-        engine.setProperty('rate', CONFIG["TTS_RATE"])
-        engine.setProperty('volume', CONFIG["TTS_VOLUME"])
-        all_voices = engine.getProperty('voices')
-        
-        total_alerts = len(alert_list)
-        print(f"[*] Local Engine Active (pyttsx3). Parsing locales for {total_alerts} alerts...")
-        
-        for idx, alert in enumerate(alert_list):
-            target_lang = alert.get("language", "en").split("-")[0].lower()
-            matched_voice_id = None
-            
-            for v in all_voices:
-                v_languages = [lang.lower() for lang in v.languages] if hasattr(v, 'languages') and v.languages else []
-                if target_lang in v_languages or target_lang in v.name.lower() or target_lang in v.id.lower():
-                    matched_voice_id = v.id
-                    break
-            
-            event_str = alert['event']
-            loc_str = alert['location']
-            desc_str = alert['description']
-            inst_str = alert['instruction']
-
-            if matched_voice_id:
-                engine.setProperty('voice', matched_voice_id)
-                print(f"    [+] Voice Match! Assigned {target_lang.upper()} local platform voice configuration.")
-            else:
-                engine.setProperty('voice', all_voices[CONFIG["TTS_VOICE_INDEX"]].id)
-                event_str = clean_for_english_fallback(event_str)
-                loc_str = clean_for_english_fallback(loc_str)
-                desc_str = clean_for_english_fallback(desc_str)
-                inst_str = clean_for_english_fallback(inst_str)
-                print(f"    [-] Locale {target_lang.upper()} not installed. Applied clean English fallback filter.")
-
-            script = (
-                f"Alert {idx + 1} of {total_alerts}. "
-                f"Notification: {event_str} for {loc_str}. "
-                f"{desc_str}. {inst_str}."
-            )
-            engine.say(script)
-            engine.runAndWait()
+        selected_engine = CONFIG.get("TTS_ENGINE", "pyttsx3")
+        if selected_engine == "WinRT":
+            try:
+                asyncio.run(run_winrt_tts_async(alert_list))
+            except Exception as e:
+                print(f"[-] WinRT audio pipeline failed runtime check: {e}. Dropping back to pyttsx3...")
+                run_pyttsx3_tts(alert_list)
+        else:
+            run_pyttsx3_tts(alert_list)
                 
         ui_ready_event.wait(timeout=2)
         if active_ui_window and CONFIG["AUTO_CLOSE_SEC"] > 0:
@@ -108,9 +185,13 @@ def audio_alert_worker(alert_list):
             
     except Exception as e:
         print(f"[-] Audio worker background exception: {e}")
+    finally:
+        if com_initialized:
+            pythoncom.CoUninitialize()
 
 def capture_ui_reference(window_instance):
     global active_ui_window
+    active_ui_window = window_instance
     ui_ready_event.set()
 
 def calculate_bounding_box(lat, lon, radius_km):
@@ -254,7 +335,6 @@ def main():
     global CONFIG
     print("=== FOSS Public Alert Server Monitor ===")
     
-    # Mirror any OneCore language profiles before loading settings or calling pyttsx3
     bridge_onecore_voices_runtime()
     
     menu = SettingsMenuWindow()
