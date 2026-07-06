@@ -5,19 +5,13 @@ import requests
 import pyttsx3
 from geopy.distance import distance
 
-# ==============================================================================
 # CONFIGURATION SETTINGS
-# ==============================================================================
 CONFIG = {
-    # --------------------------------------------------------------------------
     # TESTING TOGGLES
-    # --------------------------------------------------------------------------
     "TEST_MODE": True,          # Set to True to inject a fake alert; False for the live server
     "TEST_START_DELAY_SEC": 3,  # How many seconds to wait before processing the test alert
     
-    # --------------------------------------------------------------------------
     # LIVE MONITORING SETTINGS
-    # --------------------------------------------------------------------------
     # Center Location (Latitude, Longitude)
     "HOME_LAT": 46.44, 
     "HOME_LON": -66.37,
@@ -33,7 +27,7 @@ CONFIG = {
     "ALERT_TONE_PATH": "alert_tone.wav",  # Path to a local .wav file
     
     # TTS Settings
-    "TTS_VOICE_INDEX": 0,    # Index of the system voice (0 for default, 1 for alternate)
+    "TTS_VOICE_INDEX": 0,    # Index of the system voice (0 is default)
     "TTS_RATE": 150,         # Speed of speech (words per minute)
     "TTS_VOLUME": 1.0,       # Volume level (0.0 to 1.0)
 }
@@ -41,9 +35,7 @@ CONFIG = {
 API_BASE_URL = "https://alerts.kde.org"
 SEEN_ALERTS_FILE = "seen_alerts.json"
 
-# ==============================================================================
 # AUDIO & TTS INITIALIZATION
-# ==============================================================================
 def init_tts():
     engine = pyttsx3.init()
     voices = engine.getProperty('voices')
@@ -53,12 +45,18 @@ def init_tts():
     engine.setProperty('volume', CONFIG["TTS_VOLUME"])
     return engine
 
+def check_audio_file():
+    """Checks if the audio file exists at startup to prevent repetitive errors."""
+    if CONFIG["PLAY_ALERT_TONE"]:
+        if not os.path.exists(CONFIG["ALERT_TONE_PATH"]):
+            print(f"[-] Warning: Audio file '{CONFIG['ALERT_TONE_PATH']}' not found.")
+            print("[*] Disabling alert tone playback for this session.")
+            CONFIG["PLAY_ALERT_TONE"] = False
+        else:
+            print(f"[+] Audio file verification successful: '{CONFIG['ALERT_TONE_PATH']}' loaded.")
+
 def play_sound(file_path):
     """Cross-platform utility to play a WAV file asynchronously."""
-    if not os.path.exists(file_path):
-        print(f"[-] Warning: Audio file '{file_path}' not found.")
-        return
-        
     if os.name == 'nt':  # Windows
         import winsound
         winsound.PlaySound(file_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
@@ -71,9 +69,7 @@ def play_sound(file_path):
             except FileNotFoundError:
                 continue
 
-# ==============================================================================
 # GEOGRAPHIC HELPERS
-# ==============================================================================
 def calculate_bounding_box(lat, lon, radius_km):
     """Calculates a bounding box centered on a coordinate given a radius."""
     center = (lat, lon)
@@ -89,9 +85,7 @@ def calculate_bounding_box(lat, lon, radius_km):
         "max_lon": max(east, west)
     }
 
-# ==============================================================================
 # DATA PERSISTENCE
-# ==============================================================================
 def load_seen_alerts():
     if os.path.exists(SEEN_ALERTS_FILE):
         try:
@@ -105,9 +99,7 @@ def save_seen_alerts(seen_set):
     with open(SEEN_ALERTS_FILE, 'w') as f:
         json.dump(list(seen_set), f)
 
-# ==============================================================================
 # CORE MONITORING ENGINE
-# ==============================================================================
 def check_for_alerts(bbox, seen_alerts, tts_engine):
     # Determine data source based on toggle
     if CONFIG["TEST_MODE"]:
@@ -148,7 +140,7 @@ def check_for_alerts(bbox, seen_alerts, tts_engine):
             if response.status_code != 200:
                 print(f"[-] API Error: Received status code {response.status_code}")
                 return
-            alerts = response.json() [cite: 40]
+            alerts = response.json()
         except requests.exceptions.RequestException as e:
             print(f"[-] Network connection error: {e}")
             return
@@ -160,7 +152,7 @@ def check_for_alerts(bbox, seen_alerts, tts_engine):
 
     for alert in alerts:
         info = alert.get("info", {})
-        alert_id = alert.get("identifier") [cite: 55]
+        alert_id = alert.get("identifier")
         
         if not alert_id or alert_id in seen_alerts:
             continue
@@ -168,12 +160,13 @@ def check_for_alerts(bbox, seen_alerts, tts_engine):
         new_alerts_found = True
         seen_alerts.add(alert_id)
         
-        event_name = info.get("event", "Unknown Alert") [cite: 58]
-        description = info.get("description", "No description provided.") [cite: 61]
-        instructions = info.get("instruction", "No specific instructions provided.") [cite: 61]
+        event_name = info.get("event", "Unknown Alert")
+        description = info.get("description", "No description provided.")
+        instructions = info.get("instruction", "No specific instructions provided.")
         
         print(f"\n[!] ALERT DETECTED: {event_name}")
         print(f"Description: {description}")
+        print(f"Instructions: {instructions}")
         
         # 1. Play Tone if toggled
         if CONFIG["PLAY_ALERT_TONE"]:
@@ -193,6 +186,10 @@ def check_for_alerts(bbox, seen_alerts, tts_engine):
 
 def main():
     print("=== FOSS Public Alert Server Monitor ===")
+    
+    # Check alert tone availability right at boot
+    check_audio_file()
+    
     tts_engine = init_tts()
     
     # Load past tracking logs only for actual deployment
