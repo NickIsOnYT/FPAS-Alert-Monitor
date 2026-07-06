@@ -2,48 +2,14 @@ import time
 import json
 import os
 import requests
-import pyttsx3
+import threading
 from geopy.distance import distance
 
-# CONFIGURATION SETTINGS
-CONFIG = {
-    # TESTING TOGGLES
-    "TEST_MODE": True,          # Set to True to inject a fake alert; False for the live server
-    "TEST_START_DELAY_SEC": 3,  # How many seconds to wait before processing the test alert
-    
-    # LIVE MONITORING SETTINGS
-    # Center Location (Latitude, Longitude)
-    "HOME_LAT": 46.44, 
-    "HOME_LON": -66.37,
-    
-    # Radius around your location to monitor (in kilometers)
-    "MONITOR_RADIUS_KM": 50.0,
-    
-    # Check Interval (in seconds) - 60 seconds = 1 minute
-    "CHECK_INTERVAL_SEC": 60,
-    
-    # Audio & Sound Settings
-    "PLAY_ALERT_TONE": True,
-    "ALERT_TONE_PATH": "alert_tone.wav",  # Path to a local .wav file
-    
-    # TTS Settings
-    "TTS_VOICE_INDEX": 0,    # Index of the system voice (0 is default)
-    "TTS_RATE": 150,         # Speed of speech (words per minute)
-    "TTS_VOLUME": 1.0,       # Volume level (0.0 to 1.0)
-}
+from ui_templates import trigger_visual_alert, load_settings, SettingsMenuWindow
 
+CONFIG = {}
 API_BASE_URL = "https://alerts.kde.org"
 SEEN_ALERTS_FILE = "seen_alerts.json"
-
-# AUDIO & TTS INITIALIZATION
-def init_tts():
-    engine = pyttsx3.init()
-    voices = engine.getProperty('voices')
-    if 0 <= CONFIG["TTS_VOICE_INDEX"] < len(voices):
-        engine.setProperty('voice', voices[CONFIG["TTS_VOICE_INDEX"]].id)
-    engine.setProperty('rate', CONFIG["TTS_RATE"])
-    engine.setProperty('volume', CONFIG["TTS_VOLUME"])
-    return engine
 
 def check_audio_file():
     """Checks if the audio file exists at startup to prevent repetitive errors."""
@@ -69,7 +35,27 @@ def play_sound(file_path):
             except FileNotFoundError:
                 continue
 
-# GEOGRAPHIC HELPERS
+def audio_alert_worker(event_name, location_name, description, instructions):
+    """Background worker that handles chime playback and TTS generation sequentially without blocking the GUI."""
+    try:
+        if CONFIG["PLAY_ALERT_TONE"]:
+            play_sound(CONFIG["ALERT_TONE_PATH"])
+            time.sleep(1.5)
+            
+        import pyttsx3
+        engine = pyttsx3.init()
+        voices = engine.getProperty('voices')
+        if 0 <= CONFIG["TTS_VOICE_INDEX"] < len(voices):
+            engine.setProperty('voice', voices[CONFIG["TTS_VOICE_INDEX"]].id)
+        engine.setProperty('rate', CONFIG["TTS_RATE"])
+        engine.setProperty('volume', CONFIG["TTS_VOLUME"])
+        
+        tts_text = f"New alert: {event_name} for {location_name}. {description}. {instructions}."
+        engine.say(tts_text)
+        engine.runAndWait()
+    except Exception as e:
+        print(f"[-] Audio worker background exception: {e}")
+
 def calculate_bounding_box(lat, lon, radius_km):
     """Calculates a bounding box centered on a coordinate given a radius."""
     center = (lat, lon)
@@ -85,7 +71,6 @@ def calculate_bounding_box(lat, lon, radius_km):
         "max_lon": max(east, west)
     }
 
-# DATA PERSISTENCE
 def load_seen_alerts():
     if os.path.exists(SEEN_ALERTS_FILE):
         try:
@@ -99,14 +84,11 @@ def save_seen_alerts(seen_set):
     with open(SEEN_ALERTS_FILE, 'w') as f:
         json.dump(list(seen_set), f)
 
-# CORE MONITORING ENGINE
-def check_for_alerts(bbox, seen_alerts, tts_engine):
-    # Determine data source based on toggle
+def check_for_alerts(bbox, seen_alerts):
     if CONFIG["TEST_MODE"]:
         print(f"[*] [TEST MODE ACTIVE] Simulating a brief delay of {CONFIG['TEST_START_DELAY_SEC']}s...")
         time.sleep(CONFIG["TEST_START_DELAY_SEC"])
         
-        # Exact schema simulation derived from api.txt layouts
         alerts = [{
             "identifier": "internal-integration-test-id",
             "sender": "internal-test@local",
@@ -123,7 +105,10 @@ def check_for_alerts(bbox, seen_alerts, tts_engine):
                 "certainty": "Observed",
                 "headline": "Local script integration test is functioning properly.",
                 "description": "This is a simulated weather alert checking your audio setup, parsing structures, and voice pacing.",
-                "instruction": "Please confirm that you can hear this text clearly and adjust your system parameters as necessary."
+                "instruction": "Please confirm that you can hear this text clearly and adjust your system parameters as necessary.",
+                "area": {
+                    "areaDesc": "Testing Zone Alpha"
+                }
             }
         }]
     else:
@@ -164,35 +149,48 @@ def check_for_alerts(bbox, seen_alerts, tts_engine):
         description = info.get("description", "No description provided.")
         instructions = info.get("instruction", "No specific instructions provided.")
         
+        area_info = info.get("area", {})
+        location_name = area_info.get("areaDesc", "Unknown Location")
+        
         print(f"\n[!] ALERT DETECTED: {event_name}")
+        print(f"Location: {location_name}")
         print(f"Description: {description}")
         print(f"Instructions: {instructions}")
         
-        # 1. Play Tone if toggled
-        if CONFIG["PLAY_ALERT_TONE"]:
-            play_sound(CONFIG["ALERT_TONE_PATH"])
-            time.sleep(1.5)  
-            
-        # 2. Speak via TTS Engine
-        tts_text = f"New alert: {event_name}. {description}. {instructions}."
-        tts_engine.say(tts_text)
-        tts_engine.runAndWait()
+        audio_thread = threading.Thread(
+            target=audio_alert_worker,
+            args=(event_name, location_name, description, instructions),
+            daemon=True
+        )
+        audio_thread.start()
+        
+        trigger_visual_alert(
+            template=CONFIG["UI_TEMPLATE"],
+            event=event_name,
+            location=location_name,
+            description=description,
+            instruction=instructions
+        )
 
-    # Only persist seen flags to disk when tracking real network notifications
     if new_alerts_found and not CONFIG["TEST_MODE"]:
         save_seen_alerts(seen_alerts)
     elif not new_alerts_found:
         print("[+] No new alerts tracked inside target perimeter.")
 
 def main():
+    global CONFIG
     print("=== FOSS Public Alert Server Monitor ===")
     
-    # Check alert tone availability right at boot
+    menu = SettingsMenuWindow()
+    menu.mainloop()
+    
+    if not menu.confirmed_start:
+        print("[-] Initialization canceled by user. Exiting engine.")
+        return
+        
+    CONFIG = load_settings()
     check_audio_file()
     
-    tts_engine = init_tts()
-    
-    # Load past tracking logs only for actual deployment
     seen_alerts = set() if CONFIG["TEST_MODE"] else load_seen_alerts()
     
     bbox = calculate_bounding_box(
@@ -205,11 +203,10 @@ def main():
     
     try:
         while True:
-            check_for_alerts(bbox, seen_alerts, tts_engine)
+            check_for_alerts(bbox, seen_alerts)
             
-            # If running a one-off test, break out right after instead of flooding loops
             if CONFIG["TEST_MODE"]:
-                print("[*] Test iteration completed. Flip 'TEST_MODE' to False to run live tracking.")
+                print("[*] Test iteration completed. Change variables in UI menu to run live tracking.")
                 break
                 
             time.sleep(CONFIG["CHECK_INTERVAL_SEC"])
