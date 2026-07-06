@@ -1,24 +1,29 @@
-import json
 import os
-import customtkinter as ctk
+import json
+import tkinter as tk
+from tkinter import ttk
+from tkinter import messagebox
 
-SETTINGS_FILE = "settings.json"
+# Consistent paths matching monitor specifications
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+SETTINGS_FILE = os.path.join(SCRIPT_DIR, "settings.json")
 
 DEFAULT_SETTINGS = {
-    "TEST_MODE": True,
-    "TEST_START_DELAY_SEC": 3,
-    "UI_TEMPLATE": "US",
     "HOME_LAT": 40.7128,
     "HOME_LON": -74.0060,
     "MONITOR_RADIUS_KM": 50.0,
     "CHECK_INTERVAL_SEC": 60,
+    "UI_TEMPLATE": "Red",
+    "FLIP_INTERVAL_SEC": 7,
     "PLAY_ALERT_TONE": True,
+    "ENABLE_TTS": True,  # Added key
     "ALERT_TONE_PATH": "alert_tone.wav",
     "TTS_VOICE_INDEX": 0,
-    "TTS_RATE": 150,
+    "TTS_RATE": 165,
     "TTS_VOLUME": 1.0,
     "AUTO_CLOSE_SEC": 0,
-    "FLIP_INTERVAL_SEC": 8
+    "TEST_MODE": False,
+    "TEST_START_DELAY_SEC": 3
 }
 
 def load_settings():
@@ -26,7 +31,10 @@ def load_settings():
         try:
             with open(SETTINGS_FILE, "r") as f:
                 loaded = json.load(f)
-                return {**DEFAULT_SETTINGS, **loaded}
+                for k, v in DEFAULT_SETTINGS.items():
+                    if k not in loaded:
+                        loaded[k] = v
+                return loaded
         except Exception:
             return DEFAULT_SETTINGS
     return DEFAULT_SETTINGS
@@ -36,315 +44,322 @@ def save_settings(settings_dict):
         with open(SETTINGS_FILE, "w") as f:
             json.dump(settings_dict, f, indent=4)
     except Exception as e:
-        print(f"[-] Error writing settings file: {e}")
+        print(f"[-] Error writing configuration file: {e}")
 
-class SettingsMenuWindow(ctk.CTk):
+
+class SettingsMenuWindow(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("FPAS Monitor Settings")
-        self.geometry("450x780")  # Slightly expanded window height to accommodate new field smoothly
+        self.title("FOSSWARN Alert Monitor - Configuration Setup")
+        self.geometry("500x610")  # Expanded height slightly to prevent layout squeeze
         self.resizable(False, False)
-        
-        self.current_settings = load_settings()
         self.confirmed_start = False
         
-        scroll_frame = ctk.CTkScrollableFrame(self, width=420, height=680, fg_color="transparent")
-        scroll_frame.pack(pady=10, padx=10, fill="both", expand=True)
+        self.settings = load_settings()
         
-        title_label = ctk.CTkLabel(scroll_frame, text="System Parameter Configuration", font=("Arial", 18, "bold"))
-        title_label.pack(pady=15)
+        # Configure Dark Mode Theme Styles for the Configuration Box
+        self.configure(bg="#18181c")
+        self.style = ttk.Style()
+        self.style.theme_use("clam")
         
-        ctk.CTkLabel(scroll_frame, text="Home Latitude:", font=("Arial", 12, "bold")).pack(anchor="w", padx=20)
-        self.lat_entry = ctk.CTkEntry(scroll_frame, width=380)
-        self.lat_entry.insert(0, str(self.current_settings["HOME_LAT"]))
-        self.lat_entry.pack(pady=5, padx=20)
+        # Override TTK elements with dark theme values
+        self.style.configure(".", background="#18181c", foreground="#e3e3e6")
+        self.style.configure("TLabel", background="#18181c", foreground="#e3e3e6", font=("Arial", 10))
+        self.style.configure("TLabelframe", background="#18181c", foreground="#a1a1a8", bordercolor="#2d2d34")
+        self.style.configure("TLabelframe.Label", background="#18181c", foreground="#a1a1a8", font=("Arial", 9, "bold"))
+        self.style.configure("TCheckbutton", background="#18181c", foreground="#e3e3e6")
+        self.style.map("TCheckbutton", background=[("active", "#18181c")], foreground=[("active", "#e3e3e6")])
         
-        ctk.CTkLabel(scroll_frame, text="Home Longitude:", font=("Arial", 12, "bold")).pack(anchor="w", padx=20)
-        self.lon_entry = ctk.CTkEntry(scroll_frame, width=380)
-        self.lon_entry.insert(0, str(self.current_settings["HOME_LON"]))
-        self.lon_entry.pack(pady=5, padx=20)
+        self.style.configure("TEntry", fieldbackground="#252529", foreground="#ffffff", bordercolor="#2d2d34", insertcolor="#ffffff")
+        self.style.map("TEntry", bordercolor=[("focus", "#4f4f56")])
         
-        ctk.CTkLabel(scroll_frame, text="Monitor Radius (Kilometers):", font=("Arial", 12, "bold")).pack(anchor="w", padx=20)
-        self.radius_entry = ctk.CTkEntry(scroll_frame, width=380)
-        self.radius_entry.insert(0, str(self.current_settings["MONITOR_RADIUS_KM"]))
-        self.radius_entry.pack(pady=5, padx=20)
+        self.style.configure("TCombobox", fieldbackground="#252529", background="#252529", foreground="#ffffff", arrowcolor="#ffffff", bordercolor="#2d2d34")
+        self.style.map("TCombobox", fieldbackground=[("readonly", "#252529")], foreground=[("readonly", "#ffffff")])
         
-        ctk.CTkLabel(scroll_frame, text="Visual Screen Template Layout:", font=("Arial", 12, "bold")).pack(anchor="w", padx=20)
-        self.template_dropdown = ctk.CTkOptionMenu(scroll_frame, values=["US", "CA", "JP", "UK", "AU", "EU"], width=380)
-        self.template_dropdown.set(self.current_settings["UI_TEMPLATE"])
-        self.template_dropdown.pack(pady=5, padx=20)
-
-        # NEW: Alert Tone Audio File Path Field Configuration
-        ctk.CTkLabel(scroll_frame, text="Alert Chime Audio File Path (.wav):", font=("Arial", 12, "bold")).pack(anchor="w", padx=20)
-        self.tone_path_entry = ctk.CTkEntry(scroll_frame, width=380, placeholder_text="e.g. alert_tone.wav")
-        self.tone_path_entry.insert(0, str(self.current_settings.get("ALERT_TONE_PATH", "alert_tone.wav")))
-        self.tone_path_entry.pack(pady=5, padx=20)
+        self.style.configure("TButton", background="#2d2d34", foreground="#ffffff", bordercolor="#3f3f46", font=("Arial", 10, "bold"))
+        self.style.map("TButton", background=[("active", "#3f3f46")], foreground=[("active", "#ffffff")])
         
-        ctk.CTkLabel(scroll_frame, text="TTS Voice Index Integer:", font=("Arial", 12, "bold")).pack(anchor="w", padx=20)
-        self.voice_entry = ctk.CTkEntry(scroll_frame, width=380)
-        self.voice_entry.insert(0, str(self.current_settings["TTS_VOICE_INDEX"]))
-        self.voice_entry.pack(pady=5, padx=20)
+        self._build_ui()
         
-        ctk.CTkLabel(scroll_frame, text="Auto-Close Timer Post-Speech (Seconds, 0=Never):", font=("Arial", 12, "bold")).pack(anchor="w", padx=20)
-        self.close_entry = ctk.CTkEntry(scroll_frame, width=380)
-        self.close_entry.insert(0, str(self.current_settings["AUTO_CLOSE_SEC"]))
-        self.close_entry.pack(pady=5, padx=20)
-
-        ctk.CTkLabel(scroll_frame, text="Screen Page Flip Delay (Seconds, 0=Disabled):", font=("Arial", 12, "bold")).pack(anchor="w", padx=20)
-        self.flip_entry = ctk.CTkEntry(scroll_frame, width=380)
-        self.flip_entry.insert(0, str(self.current_settings["FLIP_INTERVAL_SEC"]))
-        self.flip_entry.pack(pady=5, padx=20)
+    def _build_ui(self):
+        main_frame = ttk.Frame(self, padding="15")
+        main_frame.pack(fill=tk.BOTH, expand=True)
         
-        self.tone_switch = ctk.CTkSwitch(scroll_frame, text="Enable Chime Notification Tone")
-        if self.current_settings["PLAY_ALERT_TONE"]:
-            self.tone_switch.select()
-        self.tone_switch.pack(pady=15, padx=20, anchor="w")
+        title_lbl = ttk.Label(main_frame, text="FOSSWARN Alert Monitor Setup", font=("Arial", 14, "bold"), foreground="#ffffff")
+        title_lbl.pack(pady=(0, 15))
         
-        self.test_switch = ctk.CTkSwitch(scroll_frame, text="Activate Integration Test Simulation Mode")
-        if self.current_settings["TEST_MODE"]:
-            self.test_switch.select()
-        self.test_switch.pack(pady=10, padx=20, anchor="w")
+        # Coordinates
+        coord_frame = ttk.LabelFrame(main_frame, text=" Target Base Location Coordinates ", padding="10")
+        coord_frame.pack(fill=tk.X, pady=5)
         
-        start_btn = ctk.CTkButton(self, text="Start Alert Monitoring Engine", command=self.apply_and_close, height=40, font=("Arial", 14, "bold"))
-        start_btn.pack(pady=15, padx=20, fill="x")
-
-    def apply_and_close(self):
+        ttk.Label(coord_frame, text="Latitude:").grid(row=0, column=0, sticky=tk.W, padx=5, pady=4)
+        self.ent_lat = ttk.Entry(coord_frame, width=12)
+        self.ent_lat.insert(0, str(self.settings["HOME_LAT"]))
+        self.ent_lat.grid(row=0, column=1, padx=5, pady=4)
+        
+        ttk.Label(coord_frame, text="Longitude:").grid(row=0, column=2, sticky=tk.W, padx=5, pady=4)
+        self.ent_lon = ttk.Entry(coord_frame, width=12)
+        self.ent_lon.insert(0, str(self.settings["HOME_LON"]))
+        self.ent_lon.grid(row=0, column=3, padx=5, pady=4)
+        
+        # Ranges
+        range_frame = ttk.LabelFrame(main_frame, text=" Operational Intervals & Scope ", padding="10")
+        range_frame.pack(fill=tk.X, pady=5)
+        
+        ttk.Label(range_frame, text="Radius (KM):").grid(row=0, column=0, sticky=tk.W, padx=5, pady=4)
+        self.ent_radius = ttk.Entry(range_frame, width=10)
+        self.ent_radius.insert(0, str(self.settings["MONITOR_RADIUS_KM"]))
+        self.ent_radius.grid(row=0, column=1, padx=5, pady=4)
+        
+        ttk.Label(range_frame, text="Check Delay (s):").grid(row=0, column=2, sticky=tk.W, padx=5, pady=4)
+        self.ent_interval = ttk.Entry(range_frame, width=10)
+        self.ent_interval.insert(0, str(self.settings["CHECK_INTERVAL_SEC"]))
+        self.ent_interval.grid(row=0, column=3, padx=5, pady=4)
+        
+        # UI Options
+        ui_frame = ttk.LabelFrame(main_frame, text=" Interface Presentation Options ", padding="10")
+        ui_frame.pack(fill=tk.X, pady=5)
+        
+        ttk.Label(ui_frame, text="Theme Template:").grid(row=0, column=0, sticky=tk.W, padx=5, pady=4)
+        self.combo_template = ttk.Combobox(ui_frame, values=["Red", "Amber", "Gray", "Blue", "Black"], width=15, state="readonly")
+        self.combo_template.set(self.settings["UI_TEMPLATE"])
+        self.combo_template.grid(row=0, column=1, padx=5, pady=4)
+        
+        ttk.Label(ui_frame, text="Rotation (s):").grid(row=0, column=2, sticky=tk.W, padx=5, pady=4)
+        self.ent_flip = ttk.Entry(ui_frame, width=8)
+        self.ent_flip.insert(0, str(self.settings["FLIP_INTERVAL_SEC"]))
+        self.ent_flip.grid(row=0, column=3, padx=5, pady=4)
+        
+        ttk.Label(ui_frame, text="Auto Close Window (s):").grid(row=1, column=0, sticky=tk.W, padx=5, pady=4)
+        self.ent_close = ttk.Entry(ui_frame, width=8)
+        self.ent_close.insert(0, str(self.settings["AUTO_CLOSE_SEC"]))
+        self.ent_close.grid(row=1, column=1, padx=5, pady=4)
+        
+        # Audio
+        audio_frame = ttk.LabelFrame(main_frame, text=" Audio Tone & TTS Engine Configuration ", padding="10")
+        audio_frame.pack(fill=tk.X, pady=5)
+        
+        self.var_tone = tk.BooleanVar(value=self.settings["PLAY_ALERT_TONE"])
+        ttk.Checkbutton(audio_frame, text="Play Notification Siren Chime", variable=self.var_tone).grid(row=0, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
+        
+        # Added Toggle Checkbutton for TTS engine
+        self.var_tts = tk.BooleanVar(value=self.settings.get("ENABLE_TTS", True))
+        ttk.Checkbutton(audio_frame, text="Enable TTS Voice Reading", variable=self.var_tts).grid(row=1, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
+        
+        ttk.Label(audio_frame, text="Audio File Path:").grid(row=2, column=0, sticky=tk.W, padx=5, pady=4)
+        self.ent_tone_path = ttk.Entry(audio_frame, width=32)
+        self.ent_tone_path.insert(0, self.settings["ALERT_TONE_PATH"])
+        self.ent_tone_path.grid(row=2, column=1, padx=5, pady=4)
+        
+        ttk.Label(audio_frame, text="TTS Voice Index:").grid(row=3, column=0, sticky=tk.W, padx=5, pady=4)
+        self.ent_voice = ttk.Entry(audio_frame, width=6)
+        self.ent_voice.insert(0, str(self.settings["TTS_VOICE_INDEX"]))
+        self.ent_voice.grid(row=3, column=1, padx=5, pady=4)
+        
+        # Debug/Test
+        debug_frame = ttk.Frame(main_frame, padding="5")
+        debug_frame.pack(fill=tk.X, pady=5)
+        
+        self.var_test = tk.BooleanVar(value=self.settings["TEST_MODE"])
+        ttk.Checkbutton(debug_frame, text="Enable Test Mode (Simulate Local Hazards On Launch)", variable=self.var_test).pack(side=tk.LEFT, anchor=tk.W)
+        
+        # Start Action - Assigned explicit ipady and higher padding to fix the dark-mode layout compression issue
+        btn_start = ttk.Button(main_frame, text="Initialize Alert Stream Monitor", command=self._on_confirm)
+        btn_start.pack(fill=tk.X, ipady=10, pady=(15, 0))
+        
+    def _on_confirm(self):
         try:
-            self.current_settings["HOME_LAT"] = float(self.lat_entry.get())
-            self.current_settings["HOME_LON"] = float(self.lon_entry.get())
-            self.current_settings["MONITOR_RADIUS_KM"] = float(self.radius_entry.get())
-            self.current_settings["TTS_VOICE_INDEX"] = int(self.voice_entry.get())
-            self.current_settings["AUTO_CLOSE_SEC"] = int(self.close_entry.get())
-            self.current_settings["FLIP_INTERVAL_SEC"] = int(self.flip_entry.get())
+            self.settings["HOME_LAT"] = float(self.ent_lat.get())
+            self.settings["HOME_LON"] = float(self.ent_lon.get())
+            self.settings["MONITOR_RADIUS_KM"] = float(self.ent_radius.get())
+            self.settings["CHECK_INTERVAL_SEC"] = int(self.ent_interval.get())
+            self.settings["UI_TEMPLATE"] = self.combo_template.get()
+            self.settings["FLIP_INTERVAL_SEC"] = int(self.ent_flip.get())
+            self.settings["AUTO_CLOSE_SEC"] = int(self.ent_close.get())
+            self.settings["PLAY_ALERT_TONE"] = self.var_tone.get()
+            self.settings["ENABLE_TTS"] = self.var_tts.get()  # Save toggle state
+            self.settings["ALERT_TONE_PATH"] = self.ent_tone_path.get()
+            self.settings["TTS_VOICE_INDEX"] = int(self.ent_voice.get())
+            self.settings["TEST_MODE"] = self.var_test.get()
+            
+            save_settings(self.settings)
+            self.confirmed_start = True
+            self.destroy()
         except ValueError:
-            print("[-] Formatting validation error: Input parameter calculations invalid.")
+            messagebox.showerror("Validation Error", "Please ensure all coordinates, metrics, and integers contain valid numeric input configurations.")
+
+
+class ResizableScrollableAlertWindow(tk.Tk):
+    """A fully resizable, scalable alert dashboard window featuring an adaptive layout and scrollable body text container."""
+    def __init__(self, theme_name, alerts_list, rotation_sec):
+        super().__init__()
+        self.title("Emergency Alert System")
+        self.geometry("750x550")
+        self.minsize(500, 400)
+        
+        self.alerts = alerts_list
+        self.base_rotation_ms = rotation_sec * 1000
+        self.current_idx = 0
+        self.auto_close_job = None
+        self.rotation_timer_id = None
+        
+        # Streamlined color palettes including AMOLED Black
+        themes = {
+            "Red":    {"bg": "#2b0404", "panel": "#520808", "header": "#ff4d4d", "text": "#ffffff", "accent": "#ffb3b3"},
+            "Amber":  {"bg": "#1c1202", "panel": "#382303", "header": "#ff9d00", "text": "#fcedd7", "accent": "#ffd494"},
+            "Gray":   {"bg": "#121314", "panel": "#242629", "header": "#cfd2d6", "text": "#ffffff", "accent": "#a1a6ab"},
+            "Blue":   {"bg": "#051329", "panel": "#0b264f", "header": "#3399ff", "text": "#ffffff", "accent": "#99ccff"},
+            "Black":  {"bg": "#000000", "panel": "#121212", "header": "#ffffff", "text": "#ffffff", "accent": "#e0e0e0"}
+        }
+        self.colors = themes.get(theme_name, themes["Red"])
+        
+        self.configure(bg=self.colors["bg"])
+        self._setup_dynamic_ui()
+        self.display_current_alert()
+        
+        if len(self.alerts) > 1:
+            self._schedule_next_rotation(self.base_rotation_ms)
+
+    def _setup_dynamic_ui(self):
+        # Header Panel Container
+        self.header_panel = tk.Frame(self, bg=self.colors["panel"], bd=2, relief=tk.RAISED)
+        self.header_panel.pack(fill=tk.X, side=tk.TOP, padx=10, pady=(10, 5))
+        
+        # Navigation arrows are packed FIRST on the right to prevent being crowded out by text frames
+        if len(self.alerts) > 1:
+            nav_container = tk.Frame(self.header_panel, bg=self.colors["panel"])
+            nav_container.pack(side=tk.RIGHT, padx=15, fill=tk.Y)
+            
+            btn_prev = tk.Button(
+                nav_container, text="◀", font=("Arial", 11, "bold"),
+                fg=self.colors["text"], bg=self.colors["bg"], activebackground=self.colors["header"],
+                activeforeground=self.colors["bg"], relief=tk.GROOVE, bd=2, width=4,
+                command=lambda: self._navigate_alert(-1)
+            )
+            btn_prev.pack(side=tk.LEFT, padx=3, pady=8)
+            
+            btn_next = tk.Button(
+                nav_container, text="▶", font=("Arial", 11, "bold"),
+                fg=self.colors["text"], bg=self.colors["bg"], activebackground=self.colors["header"],
+                activeforeground=self.colors["bg"], relief=tk.GROOVE, bd=2, width=4,
+                command=lambda: self._navigate_alert(1)
+            )
+            btn_next.pack(side=tk.LEFT, padx=3, pady=8)
+            
+        # Left text container takes remaining space securely
+        text_container = tk.Frame(self.header_panel, bg=self.colors["panel"])
+        text_container.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(10, 0))
+
+        self.lbl_banner = tk.Label(text_container, text="EMERGENCY ALERT SYSTEM", font=("Arial", 16, "bold"), fg=self.colors["header"], bg=self.colors["panel"])
+        self.lbl_banner.pack(anchor="w", pady=(6, 0))
+        
+        self.lbl_index = tk.Label(text_container, text="Alert 1 of 1", font=("Arial", 10, "bold"), fg=self.colors["accent"], bg=self.colors["panel"])
+        self.lbl_index.pack(anchor="w", pady=(0, 6))
+
+        # Main Scrollable Canvas Container
+        self.outer_container = tk.Frame(self, bg=self.colors["bg"])
+        self.outer_container.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
+
+        self.canvas = tk.Canvas(self.outer_container, bg=self.colors["bg"], highlightthickness=0)
+        self.scrollbar = ttk.Scrollbar(self.outer_container, orient="vertical", command=self.canvas.yview)
+        
+        self.scroll_content_frame = tk.Frame(self.canvas, bg=self.colors["bg"])
+        self.canvas_window_id = self.canvas.create_window((0, 0), window=self.scroll_content_frame, anchor="nw")
+        
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self.scroll_content_frame.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", self._on_canvas_resize)
+        self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+
+        # Dynamic Body Fields
+        self.lbl_event = tk.Label(self.scroll_content_frame, text="Unknown Event Warning", font=("Arial", 18, "bold"), fg=self.colors["header"], bg=self.colors["bg"], justify=tk.LEFT)
+        self.lbl_event.pack(anchor="w", pady=(5, 2))
+        
+        self.lbl_location = tk.Label(self.scroll_content_frame, text="Location: Loading perimeter zones...", font=("Arial", 11, "bold"), fg=self.colors["accent"], bg=self.colors["bg"], justify=tk.LEFT)
+        self.lbl_location.pack(anchor="w", pady=2)
+        
+        self.lbl_time = tk.Label(self.scroll_content_frame, text="Active: Until Further Notice", font=("Arial", 10, "italic"), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT)
+        self.lbl_time.pack(anchor="w", pady=(0, 10))
+        
+        self.lbl_desc_title = tk.Label(self.scroll_content_frame, text="DETAILS & OBSERVATIONS:", font=("Arial", 11, "bold"), fg=self.colors["accent"], bg=self.colors["bg"])
+        self.lbl_desc_title.pack(anchor="w", pady=(5, 0))
+        
+        self.lbl_desc = tk.Label(self.scroll_content_frame, text="", font=("Arial", 11), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT, anchor="w")
+        self.lbl_desc.pack(fill=tk.X, anchor="w", pady=(0, 10))
+        
+        self.lbl_inst_title = tk.Label(self.scroll_content_frame, text="PROTECTION INSTRUCTIONS / ORDERS:", font=("Arial", 11, "bold"), fg=self.colors["header"], bg=self.colors["bg"])
+        self.lbl_inst_title.pack(anchor="w", pady=(5, 0))
+        
+        self.lbl_inst = tk.Label(self.scroll_content_frame, text="", font=("Arial", 11, "bold"), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT, anchor="w")
+        self.lbl_inst.pack(fill=tk.X, anchor="w", pady=(0, 15))
+        
+        # Footer
+        self.footer_panel = tk.Frame(self, bg=self.colors["panel"])
+        self.footer_panel.pack(fill=tk.X, side=tk.BOTTOM, padx=10, pady=10)
+        
+        self.lbl_issuer = tk.Label(self.footer_panel, text="Source: Broadcast Authority", font=("Arial", 9), fg=self.colors["text"], bg=self.colors["panel"])
+        self.lbl_issuer.pack(side=tk.LEFT, padx=8, pady=5)
+
+    def _on_canvas_resize(self, event):
+        self.canvas.itemconfig(self.canvas_window_id, width=event.width)
+        wrap_width = event.width - 20
+        if wrap_width > 100:
+            self.lbl_event.configure(wraplength=wrap_width)
+            self.lbl_location.configure(wraplength=wrap_width)
+            self.lbl_desc.configure(wraplength=wrap_width)
+            self.lbl_inst.configure(wraplength=wrap_width)
+
+    def _on_mousewheel(self, event):
+        self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+    def display_current_alert(self):
+        if not self.alerts or self.current_idx >= len(self.alerts):
             return
             
-        # Extract audio target config securely
-        input_path = self.tone_path_entry.get().strip()
-        self.current_settings["ALERT_TONE_PATH"] = input_path if input_path else "alert_tone.wav"
+        alert = self.alerts[self.current_idx]
+        self.canvas.yview_moveto(0)
         
-        self.current_settings["UI_TEMPLATE"] = self.template_dropdown.get()
-        self.current_settings["PLAY_ALERT_TONE"] = self.tone_switch.get() == 1
-        self.current_settings["TEST_MODE"] = self.test_switch.get() == 1
-        save_settings(self.current_settings)
-        self.confirmed_start = True
-        self.destroy()
+        self.lbl_index.config(text=f"Viewing Active Threat {self.current_idx + 1} of {len(self.alerts)}")
+        self.lbl_event.config(text=alert.get("event", "Public Hazard Alert").upper())
+        self.lbl_location.config(text=f"Target Perimeter: {alert.get('location', 'Regional Vicinity Bounds')}")
+        self.lbl_time.config(text=f"Effective: {alert.get('start_time', 'Immediate')}  ->  Expires: {alert.get('end_time', 'Continuous')}")
+        self.lbl_desc.config(text=alert.get("description", "No detailed operational description provided."))
+        self.lbl_inst.config(text=alert.get("instruction", "Observe standard situational safety directives."))
+        self.lbl_issuer.config(text=f"Reporting Authority Node: {alert.get('issuer', 'Unknown Base Platform Server')}")
 
-class AlertDisplayWindow(ctk.CTk):
-    def __init__(self, template="US", alerts_list=None, flip_interval=8):
-        super().__init__()
-        self.title("EMERGENCY SYSTEM BROADCAST")
-        self.geometry("840x560")
-        self.resizable(False, False)
-        
-        self.protocol("WM_DELETE_WINDOW", self.on_closing)
-        
-        self.template = template.upper()
-        self.alerts = alerts_list if alerts_list else []
-        self.flip_interval = flip_interval
-        self.current_index = 0
-        self.content_container = None
-        
-        self.display_current_page()
-        
-        if len(self.alerts) > 1 and self.flip_interval > 0:
-            self.schedule_next_page_flip()
+    def _schedule_next_rotation(self, delay_ms):
+        if self.rotation_timer_id:
+            self.after_cancel(self.rotation_timer_id)
+        self.rotation_timer_id = self.after(delay_ms, self._rotate_alert)
 
-    def display_current_page(self):
-        if self.content_container:
-            self.content_container.destroy()
-            
-        self.content_container = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
-        self.content_container.pack(fill="both", expand=True)
-        
+    def _rotate_alert(self):
+        if not self.winfo_exists():
+            return
+        self.current_idx = (self.current_idx + 1) % len(self.alerts)
+        self.display_current_alert()
+        self._schedule_next_rotation(self.base_rotation_ms)
+
+    def _navigate_alert(self, step):
         if not self.alerts:
             return
-            
-        alert = self.alerts[self.current_index]
-        page_string = f"{self.current_index + 1}/{len(self.alerts)}"
+        self.current_idx = (self.current_idx + step) % len(self.alerts)
+        self.display_current_alert()
         
-        if self.template == "US":
-            self.render_us(alert, page_string)
-        elif self.template == "CA":
-            self.render_ca(alert, page_string)
-        elif self.template == "JP":
-            self.render_jp(alert, page_string)
-        elif self.template == "UK":
-            self.render_uk(alert, page_string)
-        elif self.template == "AU":
-            self.render_au(alert, page_string)
-        elif self.template == "EU":
-            self.render_eu(alert, page_string)
-        else:
-            self.render_us(alert, page_string)
+        # Reset and append 8 seconds to the normal interval loop
+        extended_delay = self.base_rotation_ms + 8000
+        self._schedule_next_rotation(extended_delay)
 
-    def schedule_next_page_flip(self):
-        self.after(self.flip_interval * 1000, self.perform_page_flip)
+    def schedule_auto_close(self, timeout_sec):
+        if self.auto_close_job:
+            self.after_cancel(self.auto_close_job)
+        self.auto_close_job = self.after(timeout_sec * 1000, self.destroy)
 
-    def perform_page_flip(self):
-        try:
-            if not self.winfo_exists():
-                return
-            self.current_index = (self.current_index + 1) % len(self.alerts)
-            self.display_current_page()
-            self.schedule_next_page_flip()
-        except Exception:
-            pass
 
-    def schedule_auto_close(self, delay_seconds):
-        if delay_seconds > 0:
-            self.after(delay_seconds * 1000, self.execute_thread_safe_close)
-
-    def execute_thread_safe_close(self):
-        self.on_closing()
-
-    def on_closing(self):
-        self.quit()
-        self.destroy()
-
-    def render_us(self, data, page_str):
-        self.configure(fg_color="#000000")
-        
-        header = ctk.CTkLabel(self.content_container, text="EMERGENCY ALERT SYSTEM", font=("Courier New", 26, "bold"), text_color="#FFFFFF")
-        header.pack(pady=(25, 10))
-        
-        body_text = (
-            f"ORIGIN: {data.get('issuer', 'UNKNOWN').upper()}\n"
-            f"ID:     {data.get('identifier', 'UNKNOWN').upper()}\n"
-            f"SEVERITY: {data.get('severity', 'UNKNOWN').upper()}\n\n"
-            f"A {data['event'].upper()} HAS BEEN ISSUED FOR:\n{data['location'].upper()}\n\n"
-            f"EFFECTIVE: {data['start_time'].upper()}\n"
-            f"EXPIRES:   {data['end_time'].upper()}\n\n"
-            f"{data['description'].upper()}\n\n"
-            f"INSTRUCTIONS:\n{data['instruction'].upper()}"
-        )
-        content = ctk.CTkLabel(self.content_container, text=body_text, font=("Courier New", 13, "bold"), text_color="#FFFFFF", justify="left", wraplength=740)
-        content.pack(fill="both", expand=True, padx=40)
-        
-        paginator = ctk.CTkLabel(self.content_container, text=page_str, font=("Courier New", 14, "bold"), text_color="#00FF00")
-        paginator.place(relx=0.95, rely=0.95, anchor="se")
-
-    def render_ca(self, data, page_str):
-        self.configure(fg_color="#1A1A1A")
-        banner = ctk.CTkFrame(self.content_container, fg_color="#CC0000", height=60, corner_radius=0)
-        banner.pack(fill="x", side="top")
-        
-        banner_label = ctk.CTkLabel(banner, text="EMERGENCY ALERT / ALERTE D'URGENCE", font=("Arial", 22, "bold"), text_color="#FFFFFF")
-        banner_label.pack(pady=15)
-        
-        main_frame = ctk.CTkFrame(self.content_container, fg_color="#2B2B2B", corner_radius=10)
-        main_frame.pack(fill="both", expand=True, padx=20, pady=20)
-        
-        title = ctk.CTkLabel(main_frame, text=f"{data['event']} - {data['location']}", font=("Arial", 20, "bold"), text_color="#FFCC00")
-        title.pack(pady=(15, 5), anchor="w", padx=20)
-        
-        meta_str = f"Issuer: {data.get('issuer', 'Unknown')} | Severity: {data.get('severity', 'Unknown')} | ID: {data.get('identifier', 'Unknown')}\nTimeline: {data['start_time']} until {data['end_time']}"
-        time_lbl = ctk.CTkLabel(main_frame, text=meta_str, font=("Arial", 12, "italic"), text_color="#AAAAAA", justify="left")
-        time_lbl.pack(anchor="w", padx=20, pady=(0, 10))
-        
-        body = ctk.CTkLabel(main_frame, text=f"{data['description']}\n\nInstructions:\n{data['instruction']}", font=("Arial", 13), text_color="#FFFFFF", justify="left", wraplength=760)
-        body.pack(fill="both", expand=True, padx=20, pady=5)
-
-        paginator = ctk.CTkLabel(banner, text=f"PAGE {page_str}", font=("Arial", 12, "bold"), text_color="#FFFFFF")
-        paginator.place(relx=0.98, rely=0.5, anchor="e")
-
-    def render_jp(self, data, page_str):
-        self.configure(fg_color="#000088")
-        border_frame = ctk.CTkFrame(self.content_container, fg_color="#FFFFFF", border_width=5, border_color="#FF0000", corner_radius=0)
-        border_frame.pack(fill="both", expand=True, padx=15, pady=15)
-        
-        header = ctk.CTkLabel(border_frame, text=f"【 {data['event'].upper()} 】", font=("MS Gothic", 26, "bold"), text_color="#FF0000")
-        header.pack(pady=(20, 5))
-        
-        loc_str = f"Target Area: {data['location']} | Severity: {data.get('severity', 'Unknown')}\nID: {data.get('identifier', 'Unknown')} | Sender: {data.get('issuer', 'Unknown')}"
-        loc_label = ctk.CTkLabel(border_frame, text=loc_str, font=("MS Gothic", 13, "bold"), text_color="#000000")
-        loc_label.pack(pady=5)
-        
-        body_text = f"{data['description']}\n\n{data['instruction']}"
-        body = ctk.CTkLabel(border_frame, text=body_text, font=("MS Gothic", 14), text_color="#000000", justify="left", wraplength=720)
-        body.pack(fill="both", expand=True, padx=30, pady=10)
-
-        paginator = ctk.CTkLabel(border_frame, text=f"【{page_str}】", font=("MS Gothic", 16, "bold"), text_color="#FF0000")
-        paginator.place(relx=0.97, rely=0.03, anchor="ne")
-
-    def render_uk(self, data, page_str):
-        self.configure(fg_color="#1F1F1F")
-        card_frame = ctk.CTkFrame(self.content_container, fg_color="#FFF200", corner_radius=15, border_width=2, border_color="#000000")
-        card_frame.pack(padx=50, pady=40, fill="both", expand=True)
-        
-        title = ctk.CTkLabel(card_frame, text="⚠ Emergency Alert", font=("Helvetica", 24, "bold"), text_color="#000000")
-        title.pack(pady=(20, 5), anchor="w", padx=25)
-        
-        body_text = (
-            f"Issued By: {data.get('issuer', 'Unknown')} [ID: {data.get('identifier', 'Unknown')}]\n"
-            f"Severity Status: {data.get('severity', 'Unknown')}\n"
-            f"Active for {data['location']} ({data['start_time']} to {data['end_time']}).\n\n"
-            f"Situation: {data['description']}\n\n"
-            f"Action Required:\n{data['instruction']}"
-        )
-        body = ctk.CTkLabel(card_frame, text=body_text, font=("Helvetica", 13, "bold"), text_color="#000000", justify="left", wraplength=680)
-        body.pack(fill="both", expand=True, padx=25, pady=(0, 20))
-
-        paginator = ctk.CTkLabel(card_frame, text=f"Alert {page_str}", font=("Helvetica", 12, "bold"), text_color="#000000")
-        paginator.place(relx=0.96, rely=0.05, anchor="ne")
-
-    def render_au(self, data, page_str):
-        self.configure(fg_color="#111111")
-        header_stripe = ctk.CTkFrame(self.content_container, fg_color="#FF5500", height=15, corner_radius=0)
-        header_stripe.pack(fill="x", side="top")
-        
-        main_frame = ctk.CTkFrame(self.content_container, fg_color="#1A1A1A", border_width=1, border_color="#333333")
-        main_frame.pack(fill="both", expand=True, padx=30, pady=25)
-        
-        title = ctk.CTkLabel(main_frame, text="EMERGENCY ALERT AUSTRALIA", font=("Arial Black", 22), text_color="#FF5500")
-        title.pack(pady=(15, 5))
-        
-        sub = ctk.CTkLabel(main_frame, text=f"WARNING: {data['event'].upper()} IN EFFECT", font=("Arial", 14, "bold"), text_color="#FFFFFF")
-        sub.pack(pady=3)
-        
-        body_text = (
-            f"Authority: {data.get('issuer', 'Unknown')} | Log ID: {data.get('identifier', 'Unknown')}\n"
-            f"Classification Severity: {data.get('severity', 'Unknown')}\n"
-            f"Location Affected: {data['location']} ({data['start_time']} -> {data['end_time']})\n\n"
-            f"Details: {data['description']}\n\n"
-            f"Response Directives: {data['instruction']}"
-        )
-        body = ctk.CTkLabel(main_frame, text=body_text, font=("Arial", 13), text_color="#DDDDDD", justify="left", wraplength=720)
-        body.pack(fill="both", expand=True, padx=25, pady=10)
-
-        paginator = ctk.CTkLabel(main_frame, text=page_str, font=("Arial", 12, "bold"), text_color="#FF5500")
-        paginator.place(relx=0.97, rely=0.04, anchor="ne")
-
-    def render_eu(self, data, page_str):
-        self.configure(fg_color="#000399")
-        civil_defense_sign = ctk.CTkFrame(self.content_container, fg_color="#FF9900", height=50, corner_radius=0)
-        civil_defense_sign.pack(fill="x", side="top")
-        
-        sign_label = ctk.CTkLabel(civil_defense_sign, text="CIVIL PROTECTION ALERT / ALERTE PROTECTION CIVILE", font=("Arial Black", 16), text_color="#003399")
-        sign_label.pack(pady=12)
-        
-        main_frame = ctk.CTkFrame(self.content_container, fg_color="#FFFFFF", corner_radius=0)
-        main_frame.pack(fill="both", expand=True, padx=20, pady=20)
-        
-        info_header = (
-            f"ALERT TYPE: {data['event']} | SEVERITY: {data.get('severity', 'Unknown')}\n"
-            f"BROADCASTER: {data.get('issuer', 'Unknown')} | REF: {data.get('identifier', 'Unknown')}\n"
-            f"REGION: {data['location']} ({data['start_time']} to {data['end_time']})"
-        )
-        head = ctk.CTkLabel(main_frame, text=info_header, font=("Arial", 14, "bold"), text_color="#003399", justify="left")
-        head.pack(pady=(15, 5), anchor="w", padx=20)
-        
-        body_text = f"{data['description']}\n\nSafety Action:\n{data['instruction']}"
-        body = ctk.CTkLabel(main_frame, text=body_text, font=("Arial", 13), text_color="#333333", justify="left", wraplength=740)
-        body.pack(fill="both", expand=True, padx=20, pady=5)
-
-        paginator = ctk.CTkLabel(civil_defense_sign, text=f"INDEX: {page_str}", font=("Arial Black", 12), text_color="#003399")
-        paginator.place(relx=0.97, rely=0.5, anchor="e")
-
-def trigger_visual_alert(template, alerts_list, flip_interval=8, audio_worker_callback=None):
-    ctk.set_appearance_mode("dark")
-    app = AlertDisplayWindow(template, alerts_list, flip_interval)
+def trigger_visual_alert(template, alerts_list, flip_interval, audio_worker_callback=None):
+    app = ResizableScrollableAlertWindow(theme_name=template, alerts_list=alerts_list, rotation_sec=flip_interval)
     if audio_worker_callback:
         audio_worker_callback(app)
     app.mainloop()
