@@ -9,6 +9,10 @@ from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from geopy.distance import distance
 
+# For dynamic runtime registry scanning
+if os.name == 'nt':
+    import winreg
+
 from ui_templates import trigger_visual_alert, load_settings, SettingsMenuWindow
 
 CONFIG = {}
@@ -40,7 +44,6 @@ def play_sound(file_path):
                 continue
 
 def clean_for_english_fallback(text):
-    """Removes non-ASCII characters so the local English voice won't fail or stall on foreign text."""
     cleaned = re.sub(r'[^\x00-\x7F]+', ' ', text)
     cleaned = re.sub(r'\s+', ' ', cleaned).strip()
     return cleaned if cleaned else "Localized international text log received."
@@ -69,7 +72,6 @@ def audio_alert_worker(alert_list):
             target_lang = alert.get("language", "en").split("-")[0].lower()
             matched_voice_id = None
             
-            # Look for a match among locally installed OS voices
             for v in all_voices:
                 v_languages = [lang.lower() for lang in v.languages] if hasattr(v, 'languages') and v.languages else []
                 if target_lang in v_languages or target_lang in v.name.lower() or target_lang in v.id.lower():
@@ -85,7 +87,6 @@ def audio_alert_worker(alert_list):
                 engine.setProperty('voice', matched_voice_id)
                 print(f"    [+] Voice Match! Assigned {target_lang.upper()} local platform voice configuration.")
             else:
-                # Fallback: Clean string to basic text if system doesn't have the language pack
                 engine.setProperty('voice', all_voices[CONFIG["TTS_VOICE_INDEX"]].id)
                 event_str = clean_for_english_fallback(event_str)
                 loc_str = clean_for_english_fallback(loc_str)
@@ -252,6 +253,10 @@ def check_for_alerts(bbox, seen_alerts):
 def main():
     global CONFIG
     print("=== FOSS Public Alert Server Monitor ===")
+    
+    # Mirror any OneCore language profiles before loading settings or calling pyttsx3
+    bridge_onecore_voices_runtime()
+    
     menu = SettingsMenuWindow()
     menu.mainloop()
     if not menu.confirmed_start: return
