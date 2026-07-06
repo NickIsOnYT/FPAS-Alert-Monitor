@@ -4,15 +4,11 @@ import os
 import re
 import requests
 import threading
-import asyncio
+import subprocess
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from geopy.distance import distance
-
-# Required for handling background thread COM marshaling on Windows
-if os.name == 'nt':
-    import pythoncom
 
 from ui_templates import trigger_visual_alert, load_settings, SettingsMenuWindow
 
@@ -25,159 +21,135 @@ SEEN_ALERTS_FILE = os.path.join(SCRIPT_DIR, "seen_alerts.json")
 ui_ready_event = threading.Event()
 active_ui_window = None
 
-def bridge_onecore_voices_runtime():
-    pass
-
 def check_audio_file():
     if CONFIG["PLAY_ALERT_TONE"]:
         if not os.path.exists(CONFIG["ALERT_TONE_PATH"]):
             print(f"[-] Warning: Audio file '{CONFIG['ALERT_TONE_PATH']}' not found. Disabling alert tone chimes.")
             CONFIG["PLAY_ALERT_TONE"] = False
 
-def play_sound(file_path):
+def play_sound(file_path, async_mode=True):
     if os.name == 'nt':
         import winsound
-        winsound.PlaySound(file_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+        flags = winsound.SND_FILENAME
+        if async_mode:
+            flags |= winsound.SND_ASYNC
+        winsound.PlaySound(file_path, flags)
     else:
         import subprocess
         for player in ['aplay', 'paplay', 'afplay', 'play']:
             try:
-                subprocess.Popen([player, file_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if async_mode:
+                    subprocess.Popen([player, file_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    subprocess.run([player, file_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 break
             except FileNotFoundError:
                 continue
 
-def clean_for_english_fallback(text):
-    cleaned = re.sub(r'[^\x00-\x7F]+', ' ', text)
-    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
-    return cleaned if cleaned else "Localized international text log received."
+# Lightweight character dictionary translation layer to safely pronounce the mock items
+def romanize_japanese_text(text):
+    translations = {
+        "大雨特別警報": "Ooame Tokubetsu Keihou. Special Heavy Rain Warning.",
+        "大雨と暴風の影響地域": "Ooame to boufuu no eikyou chiiki. Regions affected by torrential rain and gales.",
+        "安全な場所に避難してください": "Anzen na basho ni heinan shite kudasai. Please evacuate to a safe location.",
+        "東京港": "Tokyo Kou. Tokyo Port."
+    }
+    for kanji, romaji in translations.items():
+        text = text.replace(kanji, romaji)
+    return text
 
 
-# ==================== WINRT TTS ENGINE PIPELINE ====================
-async def run_winrt_tts_async(alert_list):
-    import winrt.windows.media.speechsynthesis as tts
-    from winrt.windows.media.playback import MediaPlayer
-    
-    synth = tts.SpeechSynthesizer()
-    player = MediaPlayer()
-    all_voices = tts.SpeechSynthesizer.all_voices
+def run_direct_espeak_ng(alert_list):
     total_alerts = len(alert_list)
-    
-    print(f"[*] WinRT Media Engine Active. Processing locales for {total_alerts} alerts...")
-    
-    for idx, alert in enumerate(alert_list):
-        target_lang = alert.get("language", "en").split("-")[0].lower()
-        matched_voice = None
-        
-        for v in all_voices:
-            if target_lang in v.language.lower() or target_lang in v.display_name.lower():
-                matched_voice = v
+    print(f"[*] Community eSpeak NG Robotic Engine Active. Processing {total_alerts} items...")
+
+    rate = CONFIG.get("TTS_RATE", 160)
+    volume = int(CONFIG.get("TTS_VOLUME", 1.0) * 100)
+    pitch = CONFIG.get("TTS_PITCH", 50)
+    variant = CONFIG.get("TTS_VARIANT", "+m3")
+    fallback_lang = CONFIG.get("DEFAULT_ESPEAK_LANG", "en").lower()
+
+    espeak_executable = "espeak-ng"
+    common_windows_paths = [
+        r"C:\Program Files\eSpeak NG\espeak-ng.exe",
+        r"C:\Program Files (x86)\eSpeak NG\espeak-ng.exe"
+    ]
+    if os.name == 'nt':
+        for path in common_windows_paths:
+            if os.path.exists(path):
+                espeak_executable = path
                 break
-                
+
+    temp_tts_path = os.path.join(SCRIPT_DIR, "temp_tts_payload.txt")
+
+    for idx, alert in enumerate(alert_list):
+        raw_lang = alert.get("language", fallback_lang).split("-")[0].lower()
+        voice_tag = "ja" if raw_lang in ["ja", "jp"] else raw_lang
+
         event_str = alert['event']
         loc_str = alert['location']
         desc_str = alert['description']
         inst_str = alert['instruction']
-        
-        if matched_voice:
-            synth.voice = matched_voice
-            print(f"    [+] WinRT Dynamic Match! Assigned: {matched_voice.display_name} [{matched_voice.language}].")
+
+        if voice_tag == "ja":
+            # Using natural spoken phrases instead of strict punctuation characters
+            script = (
+                f"通知 {idx + 1}。 "
+                f"対象は、{loc_str}、{event_str}。 "
+                f"詳細は、{desc_str}。 対処方法は、{inst_str}。"
+            )
+            # Remove any raw structural punctuation or math operators that trigger Unicode character readings
+            script = re.sub(r'[/／:：\(\)（）\[\]【】\-\s]+', ' ', script)
         else:
-            fb_idx = CONFIG.get("TTS_VOICE_INDEX", 0)
-            if fb_idx < len(all_voices):
-                synth.voice = all_voices[fb_idx]
-            print(f"    [-] Locale {target_lang.upper()} missing. Applied base dropdown choice: {synth.voice.display_name}.")
+            script = (
+                f"Alert {idx + 1} of {total_alerts}. "
+                f"Notification: {event_str} for {loc_str}. "
+                f"{desc_str}. {inst_str}."
+            )
+
+        print(f"    [*] Synthesizing feed item {idx + 1}... Voice Config: [{voice_tag}{variant}]")
+        
+        try:
+            with open(temp_tts_path, "w", encoding="utf-8") as temp_file:
+                temp_file.write(script)
+
+            cmd = [
+                espeak_executable,
+                "-v", f"{voice_tag}{variant}",
+                "-s", str(rate),
+                "-p", str(pitch),
+                "-a", str(volume),
+                "-f", temp_tts_path
+            ]
+
+            process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            process.wait()
             
-        script = (
-            f"Alert {idx + 1} of {total_alerts}. "
-            f"Notification: {event_str} for {loc_str}. "
-            f"{desc_str}. {inst_str}."
-        )
-        
-        stream = await synth.synthesize_text_to_stream_async(script)
-        player.set_source(stream)
-        player.play()
-        
-        word_count = len(script.split())
-        await asyncio.sleep(max(3.0, (word_count / 2.5)))
+        except FileNotFoundError:
+            print(f"    [-] Execution Error: '{espeak_executable}' was not found.")
+            break
+        except Exception as e:
+            print(f"    [-] Subprocess runtime failure: {e}")
+            break
+        finally:
+            if os.path.exists(temp_tts_path):
+                try:
+                    os.remove(temp_tts_path)
+                except Exception:
+                    pass
 
 
-# ==================== LEGACY PYTTSX3 ENGINE PIPELINE ====================
-def run_pyttsx3_tts(alert_list):
-    import pyttsx3
-    engine = pyttsx3.init()
-    engine.setProperty('rate', CONFIG.get("TTS_RATE", 165))
-    engine.setProperty('volume', CONFIG.get("TTS_VOLUME", 1.0))
-    all_voices = engine.getProperty('voices')
-    
-    total_alerts = len(alert_list)
-    print(f"[*] pyttsx3 Engine Active. Processing locales for {total_alerts} alerts...")
-    
-    for idx, alert in enumerate(alert_list):
-        target_lang = alert.get("language", "en").split("-")[0].lower()
-        matched_voice_id = None
-        
-        for v in all_voices:
-            v_languages = [lang.lower() for lang in v.languages] if hasattr(v, 'languages') and v.languages else []
-            if target_lang in v_languages or target_lang in v.name.lower() or target_lang in v.id.lower():
-                matched_voice_id = v.id
-                break
-        
-        event_str = alert['event']
-        loc_str = alert['location']
-        desc_str = alert['description']
-        inst_str = alert['instruction']
-
-        if matched_voice_id:
-            engine.setProperty('voice', matched_voice_id)
-            print(f"    [+] SAPI5 Dynamic Match! Assigned {target_lang.upper()} driver configuration.")
-        else:
-            fb_idx = CONFIG.get("TTS_VOICE_INDEX", 0)
-            if fb_idx < len(all_voices):
-                engine.setProperty('voice', all_voices[fb_idx].id)
-                
-            event_str = clean_for_english_fallback(event_str)
-            loc_str = clean_for_english_fallback(loc_str)
-            desc_str = clean_for_english_fallback(desc_str)
-            inst_str = clean_for_english_fallback(inst_str)
-            print(f"    [-] Locale {target_lang.upper()} not found. Filtered translation using fallback index voice.")
-
-        script = (
-            f"Alert {idx + 1} of {total_alerts}. "
-            f"Notification: {event_str} for {loc_str}. "
-            f"{desc_str}. {inst_str}."
-        )
-        engine.say(script)
-        engine.runAndWait()
-
-
-# ==================== AUDIO WORKER EXECUTIVE SWITCHBOARD ====================
 def audio_alert_worker(alert_list):
     global active_ui_window
-    com_initialized = False
     try:
-        # Initialize COM runtime for this background thread to stop OLE exceptions
-        if os.name == 'nt':
-            pythoncom.CoInitialize()
-            com_initialized = True
-
         if CONFIG["PLAY_ALERT_TONE"]:
-            play_sound(CONFIG["ALERT_TONE_PATH"])
-            time.sleep(1.8)
+            play_sound(CONFIG["ALERT_TONE_PATH"], async_mode=False)
+            time.sleep(0.5)
             
         if not CONFIG.get("ENABLE_TTS", True):
-            print("[*] TTS Engine skipped (disabled via preferences).")
             return
 
-        selected_engine = CONFIG.get("TTS_ENGINE", "pyttsx3")
-        if selected_engine == "WinRT":
-            try:
-                asyncio.run(run_winrt_tts_async(alert_list))
-            except Exception as e:
-                print(f"[-] WinRT audio pipeline failed runtime check: {e}. Dropping back to pyttsx3...")
-                run_pyttsx3_tts(alert_list)
-        else:
-            run_pyttsx3_tts(alert_list)
+        run_direct_espeak_ng(alert_list)
                 
         ui_ready_event.wait(timeout=2)
         if active_ui_window and CONFIG["AUTO_CLOSE_SEC"] > 0:
@@ -185,9 +157,6 @@ def audio_alert_worker(alert_list):
             
     except Exception as e:
         print(f"[-] Audio worker background exception: {e}")
-    finally:
-        if com_initialized:
-            pythoncom.CoUninitialize()
 
 def capture_ui_reference(window_instance):
     global active_ui_window
@@ -197,7 +166,6 @@ def capture_ui_reference(window_instance):
 def calculate_bounding_box(lat, lon, radius_km):
     MAX_EARTH_RADIUS_KM = 20037.5
     if radius_km >= MAX_EARTH_RADIUS_KM:
-        print(f"[!] Target radius ({radius_km} KM) exceeds planetary boundaries. Clamping scope to absolute global limits.")
         return {"min_lat": -90.0, "max_lat": 90.0, "min_lon": -180.0, "max_lon": 180.0}
         
     center = (lat, lon)
@@ -244,7 +212,6 @@ def prune_expired_alerts(seen_dict):
     if expired_keys:
         for k in expired_keys:
             del seen_dict[k]
-        print(f"[*] Registry Cleaner: Pruned {len(expired_keys)} expired threat records from cache.")
         save_seen_alerts(seen_dict)
     return seen_dict
 
@@ -281,15 +248,15 @@ def check_for_alerts(bbox, seen_alerts):
         seen_alerts = prune_expired_alerts(seen_alerts)
 
     if CONFIG["TEST_MODE"]:
-        print(f"[*] [TEST MODE ACTIVE] Simulating a dual-alert scenario...")
+        print(f"[*] [TEST MODE ACTIVE] Simulating threat feed parameters...")
         time.sleep(CONFIG['TEST_START_DELAY_SEC'])
         parsed_new_alerts = [
-            {"identifier": "MOCK-1", "issuer": "w-nws.gov", "event": "Severe Weather", "severity": "Severe", "language": "en-US", "description": "High winds expected.", "instruction": "Seek shelter.", "start_time": "Now", "end_time": "Later", "location": "Sector A"},
-            {"identifier": "MOCK-2", "issuer": "jma.go.jp", "event": "気象警報", "severity": "Extreme", "language": "ja-JP", "description": "大雨と暴風の影響地域。", "instruction": "安全な場所に避難してください。", "start_time": "Now", "end_time": "Later", "location": "東京港"}
+            {"identifier": "MOCK-1", "issuer": "w-nws.gov", "event": "Severe Thunderstorm Warning", "severity": "Severe", "language": "en-US", "description": "High winds and intense electrical hazards expected.", "instruction": "Seek immediate structural shelter.", "start_time": "Now", "end_time": "Later", "location": "Sector Alpha"},
+            {"identifier": "MOCK-2", "issuer": "jma.go.jp", "event": "大雨特別警報", "severity": "Extreme", "language": "ja-JP", "description": "大雨と暴風の影響地域。", "instruction": "安全な場所に避難してください。", "start_time": "Now", "end_time": "Later", "location": "東京港"},
+            {"identifier": "MOCK-3", "issuer": "dsns.gov.ua", "event": "Повітряна Тривога", "severity": "Extreme", "language": "uk-UA", "description": "Зафіксовано активність стратегічної авіації.", "instruction": "Негайно прямуйте до укриття.", "start_time": "Now", "end_time": "Later", "location": "Київ"}
         ]
     else:
         params = {"min_lat": bbox["min_lat"], "max_lat": bbox["max_lat"], "min_lon": bbox["min_lon"], "max_lon": bbox["max_lon"]}
-        print(f"[*] Querying area bounds global grid coordinates...")
         try:
             response = requests.get(f"{API_BASE_URL}/alert/area", params=params, timeout=12)
             if response.status_code != 200: return
@@ -300,14 +267,12 @@ def check_for_alerts(bbox, seen_alerts):
         unseen_ids = [aid for aid in alert_ids if isinstance(aid, str) and aid not in seen_alerts]
         total_unseen = len(unseen_ids)
 
-        print(f"[*] Area Results: Tracking {len(alert_ids)} total IDs. ({total_unseen} new alerts).")
         if total_unseen == 0: return
 
         parsed_new_alerts = []
         counter_lock = threading.Lock()
         status_dict = {"downloaded": 0, "total": total_unseen}
 
-        print(f"[*] 0/{total_unseen} alerts successfully downloaded...", end="\r", flush=True)
         with ThreadPoolExecutor(max_workers=min(16, total_unseen)) as executor:
             future_to_id = {executor.submit(fetch_single_alert_details, aid, seen_alerts, counter_lock, status_dict): aid for aid in unseen_ids}
             for future in as_completed(future_to_id):
@@ -315,9 +280,6 @@ def check_for_alerts(bbox, seen_alerts):
                 if result:
                     seen_alerts[result["identifier"]] = result["end_time"]
                     parsed_new_alerts.append(result)
-                    with counter_lock:
-                        status_dict["downloaded"] += 1
-                        print(f"[*] {status_dict['downloaded']}/{status_dict['total']} alerts successfully downloaded...", end="\r", flush=True)
         print("")
 
     if parsed_new_alerts:
@@ -334,9 +296,7 @@ def check_for_alerts(bbox, seen_alerts):
 def main():
     global CONFIG
     print("=== FOSS Public Alert Server Monitor ===")
-    
-    bridge_onecore_voices_runtime()
-    
+
     menu = SettingsMenuWindow()
     menu.mainloop()
     if not menu.confirmed_start: return

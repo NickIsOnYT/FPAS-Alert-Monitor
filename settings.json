@@ -14,5 +14,8 @@
     "AUTO_CLOSE_SEC": 0,
     "TEST_MODE": true,
     "TEST_START_DELAY_SEC": 3,
-    "TTS_ENGINE": "WinRT"
+    "TTS_ENGINE": "WinRT",
+    "DEFAULT_ESPEAK_LANG": "en",
+    "TTS_VARIANT": "+m3",
+    "TTS_PITCH": 30
 }

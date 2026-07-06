@@ -1,5 +1,6 @@
 api.txt
 seen_alerts.json
+models/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
