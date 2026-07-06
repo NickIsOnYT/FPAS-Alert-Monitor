@@ -119,29 +119,29 @@ def check_for_alerts(bbox, seen_alerts, tts_engine):
             "identifier": "internal-integration-test-id",
             "sender": "internal-test@local",
             "sent": "2026-07-06T00:00:00Z",
-            "status": "Test", [cite: 56]
-            "msgType": "Alert", [cite: 56]
-            "scope": "Public", [cite: 56]
+            "status": "Test",
+            "msgType": "Alert",
+            "scope": "Public",
             "info": {
-                "language": "en", [cite: 57]
+                "language": "en",
                 "category": "Safety",
-                "event": "System Integration Test", [cite: 58]
-                "urgency": "Immediate", [cite: 58]
-                "severity": "Severe", [cite: 59]
-                "certainty": "Observed", [cite: 59]
-                "headline": "Local script integration test is functioning properly.", [cite: 60]
-                "description": "This is a simulated weather alert checking your audio setup, parsing structures, and voice pacing.", [cite: 61]
-                "instruction": "Please confirm that you can hear this text clearly and adjust your system parameters as necessary." [cite: 61]
+                "event": "System Integration Test",
+                "urgency": "Immediate",
+                "severity": "Severe",
+                "certainty": "Observed",
+                "headline": "Local script integration test is functioning properly.",
+                "description": "This is a simulated weather alert checking your audio setup, parsing structures, and voice pacing.",
+                "instruction": "Please confirm that you can hear this text clearly and adjust your system parameters as necessary."
             }
         }]
     else:
-        print(f"[*] Querying area: Lat [{bbox['min_lat']:.4f} to {bbox['max_lat']:.4f}], Lon [{bbox['min_lon']:.4f} to {bbox['max_lon']:.4f}]") [cite: 34]
-        endpoint = f"{API_BASE_URL}/alert/area" [cite: 34]
+        print(f"[*] Querying area: Lat [{bbox['min_lat']:.4f} to {bbox['max_lat']:.4f}], Lon [{bbox['min_lon']:.4f} to {bbox['max_lon']:.4f}]")
+        endpoint = f"{API_BASE_URL}/alert/area"
         params = {
-            "min_lat": bbox["min_lat"], [cite: 34]
-            "max_lat": bbox["max_lat"], [cite: 36]
-            "min_lon": bbox["min_lon"], [cite: 37]
-            "max_lon": bbox["max_lon"] [cite: 38]
+            "min_lat": bbox["min_lat"],
+            "max_lat": bbox["max_lat"],
+            "min_lon": bbox["min_lon"],
+            "max_lon": bbox["max_lon"]
         }
         try:
             response = requests.get(endpoint, params=params, timeout=10)
@@ -159,7 +159,7 @@ def check_for_alerts(bbox, seen_alerts, tts_engine):
     new_alerts_found = False
 
     for alert in alerts:
-        info = alert.get("info", {}) [cite: 56, 57]
+        info = alert.get("info", {})
         alert_id = alert.get("identifier") [cite: 55]
         
         if not alert_id or alert_id in seen_alerts:
