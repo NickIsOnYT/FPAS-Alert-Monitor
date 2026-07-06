@@ -11,5 +11,6 @@
     "TTS_VOICE_INDEX": 0,
     "TTS_RATE": 150,
     "TTS_VOLUME": 1.0,
-    "AUTO_CLOSE_SEC": 5
+    "AUTO_CLOSE_SEC": 5,
+    "FLIP_INTERVAL_SEC": 8
 }

@@ -11,7 +11,6 @@ CONFIG = {}
 API_BASE_URL = "https://alerts.kde.org"
 SEEN_ALERTS_FILE = "seen_alerts.json"
 
-# Synchronization events to cleanly pass the window reference between threads
 ui_ready_event = threading.Event()
 active_ui_window = None
 
@@ -37,13 +36,13 @@ def play_sound(file_path):
             except FileNotFoundError:
                 continue
 
-def audio_alert_worker(event_name, location_name, description, instructions):
-    """Background worker that runs TTS and sequentially instructs the UI window to begin auto-close sequences."""
+def audio_alert_worker(alert_list):
+    """Compiles all active alerts into a single script to guarantee continuous TTS playback."""
     global active_ui_window
     try:
         if CONFIG["PLAY_ALERT_TONE"]:
             play_sound(CONFIG["ALERT_TONE_PATH"])
-            time.sleep(1.5)
+            time.sleep(1.8)
             
         import pyttsx3
         engine = pyttsx3.init()
@@ -53,22 +52,38 @@ def audio_alert_worker(event_name, location_name, description, instructions):
         engine.setProperty('rate', CONFIG["TTS_RATE"])
         engine.setProperty('volume', CONFIG["TTS_VOLUME"])
         
-        tts_text = f"New alert: {event_name} for {location_name}. {description}. {instructions}."
-        engine.say(tts_text)
+        # Build one unified master script string for the entire alert stack
+        full_script_segments = []
+        total_alerts = len(alert_list)
+        
+        for idx, alert in enumerate(alert_list):
+            segment = (
+                f"Alert {idx + 1} of {total_alerts}. "
+                f"A {alert['event']} has been issued for {alert['location']}. "
+                f"{alert['description']}. "
+                f"{alert['instruction']}."
+                f"Severity is {alert['severity']}. "
+            )
+            full_script_segments.append(segment)
+            
+        # Combine them with a clean pause boundary between alerts
+        master_tts_text = " ... ... ".join(full_script_segments)
+        
+        print(f"[*] TTS Engine active. Speaking all {total_alerts} alerts sequentially...")
+        engine.say(master_tts_text)
         engine.runAndWait()
+        print("[+] TTS Engine playback sequence successfully finished.")
         
-        # Audio is completely done talking. Wait for UI window object instantiation if needed
+        # Safely hand off to the auto-close window countdown if configured
         ui_ready_event.wait(timeout=5)
-        
         if active_ui_window and CONFIG["AUTO_CLOSE_SEC"] > 0:
-            print(f"[*] TTS finished. Starting {CONFIG['AUTO_CLOSE_SEC']}s window auto-close countdown...")
+            print(f"[*] Starting {CONFIG['AUTO_CLOSE_SEC']}s window auto-close countdown...")
             active_ui_window.schedule_auto_close(CONFIG["AUTO_CLOSE_SEC"])
             
     except Exception as e:
         print(f"[-] Audio worker background exception: {e}")
 
 def capture_ui_reference(window_instance):
-    """Callback triggered within the main thread immediately before launching mainloop to lock thread contexts."""
     global active_ui_window
     active_ui_window = window_instance
     ui_ready_event.set()
@@ -79,13 +94,7 @@ def calculate_bounding_box(lat, lon, radius_km):
     south = distance(kilometers=radius_km).destination(center, 180).latitude
     east = distance(kilometers=radius_km).destination(center, 90).longitude
     west = distance(kilometers=radius_km).destination(center, 270).longitude
-    
-    return {
-        "min_lat": min(north, south),
-        "max_lat": max(north, south),
-        "min_lon": min(east, west),
-        "max_lon": max(east, west)
-    }
+    return {"min_lat": min(north, south), "max_lat": max(north, south), "min_lon": min(east, west), "max_lon": max(east, west)}
 
 def load_seen_alerts():
     if os.path.exists(SEEN_ALERTS_FILE):
@@ -103,142 +112,117 @@ def save_seen_alerts(seen_set):
 def check_for_alerts(bbox, seen_alerts):
     global active_ui_window
     if CONFIG["TEST_MODE"]:
-        print(f"[*] [TEST MODE ACTIVE] Simulating a brief delay of {CONFIG['TEST_START_DELAY_SEC']}s...")
+        print(f"[*] [TEST MODE ACTIVE] Simulating a dual-alert scenario delay of {CONFIG['TEST_START_DELAY_SEC']}s...")
         time.sleep(CONFIG["TEST_START_DELAY_SEC"])
         
-        alerts = [{
-            "identifier": "internal-integration-test-id",
-            "sender": "internal-test@local",
-            "sent": "2026-07-06T00:00:00Z",
-            "status": "Test",
-            "msgType": "Alert",
-            "scope": "Public",
-            "info": {
-                "language": "en",
-                "category": "Safety",
-                "event": "System Integration Test",
-                "urgency": "Immediate",
-                "severity": "Severe",
-                "certainty": "Observed",
-                "effective": "2026-07-06T01:00:00Z",
-                "expires": "2026-07-06T05:00:00Z",
-                "headline": "Local script integration test is functioning properly.",
-                "description": "This is a simulated weather alert checking your audio setup, parsing structures, and voice pacing.",
-                "instruction": "Please confirm that you can hear this text clearly and adjust your system parameters as necessary.",
-                "area": {
-                    "areaDesc": "Testing Zone Alpha"
+        raw_alerts = [
+            {
+                "identifier": "NWS-ID-ALPHA-2026-991A",
+                "sender": "w-nws.webmaster@noaa.gov",
+                "info": {
+                    "event": "Severe Thunderstorm Warning",
+                    "severity": "Severe",
+                    "description": "Radars indicate a severe cell moving northeast over the metropolitan boundary capable of producing 70 MPH wind gusts and destructive hail.",
+                    "instruction": "Move to an interior room on the lowest floor of a sturdy building. Stay away from windows.",
+                    "effective": "2026-07-06T01:30:00Z",
+                    "expires": "2026-07-06T03:00:00Z",
+                    "area": {"areaDesc": "New York County (Manhattan)"}
+                }
+            },
+            {
+                "identifier": "NWS-ID-BETA-2026-884B",
+                "sender": "w-nws.webmaster@noaa.gov",
+                "info": {
+                    "event": "Flash Flood Warning",
+                    "severity": "Extreme",
+                    "description": "Torrential rainfall is causing immediate hazardous drainage overflows across urban expressways and low-lying basements.",
+                    "instruction": "Do not attempt to travel across flooded roadways. Turn around, don't drown.",
+                    "effective": "2026-07-06T01:32:00Z",
+                    "expires": "2026-07-06T05:30:00Z",
+                    "area": {"areaDesc": "Queens and Kings Counties"}
                 }
             }
-        }]
+        ]
     else:
         print(f"[*] Querying area: Lat [{bbox['min_lat']:.4f} to {bbox['max_lat']:.4f}], Lon [{bbox['min_lon']:.4f} to {bbox['max_lon']:.4f}]")
         endpoint = f"{API_BASE_URL}/alert/area"
-        params = {
-            "min_lat": bbox["min_lat"],
-            "max_lat": bbox["max_lat"],
-            "min_lon": bbox["min_lon"],
-            "max_lon": bbox["max_lon"]
-        }
+        params = {"min_lat": bbox["min_lat"], "max_lat": bbox["max_lat"], "min_lon": bbox["min_lon"], "max_lon": bbox["max_lon"]}
         try:
             response = requests.get(endpoint, params=params, timeout=10)
             if response.status_code != 200:
-                print(f"[-] API Error: Received status code {response.status_code}")
                 return
-            alerts = response.json()
-        except requests.exceptions.RequestException as e:
-            print(f"[-] Network connection error: {e}")
-            return
+            raw_alerts = response.json()
         except Exception as e:
-            print(f"[-] Unexpected network processing error: {e}")
+            print(f"[-] Connection Error: {e}")
             return
 
-    new_alerts_found = False
-
-    for alert in alerts:
-        info = alert.get("info", {})
+    parsed_new_alerts = []
+    for alert in raw_alerts:
         alert_id = alert.get("identifier")
-        
         if not alert_id or alert_id in seen_alerts:
             continue
-            
-        new_alerts_found = True
+        info = alert.get("info", {})
         seen_alerts.add(alert_id)
+        parsed_new_alerts.append({
+            "identifier": alert_id,
+            "issuer": alert.get("sender", "Unknown Authority"),
+            "event": info.get("event", "Unknown Alert"),
+            "severity": info.get("severity", "Unknown"),
+            "description": info.get("description", "No description provided."),
+            "instruction": info.get("instruction", "No specific instructions provided."),
+            "start_time": info.get("effective", "Immediate Activation"),
+            "end_time": info.get("expires", "Until Further Notice"),
+            "location": info.get("area", {}).get("areaDesc", "Unknown Location")
+        })
+
+    if parsed_new_alerts:
+        print(f"\n[!] {len(parsed_new_alerts)} NEW ACTIVE ALERTS TRACKED!")
         
-        event_name = info.get("event", "Unknown Alert")
-        description = info.get("description", "No description provided.")
-        instructions = info.get("instruction", "No specific instructions provided.")
-        start_time = info.get("effective", "Immediate Activation")
-        end_time = info.get("expires", "Until Further Notice")
-        
-        area_info = info.get("area", {})
-        location_name = area_info.get("areaDesc", "Unknown Location")
-        
-        print(f"\n[!] ALERT DETECTED: {event_name}")
-        print(f"Location: {location_name}")
-        print(f"Effective: {start_time}")
-        print(f"Expires: {end_time}")
-        print(f"Description: {description}")
-        print(f"Instructions: {instructions}")
-        
-        # Reset thread states prior to launch loop
+        # Print Metadata values to Console output frame safely
+        for idx, item in enumerate(parsed_new_alerts):
+            print(f"--- Console Summary Alert #{idx+1} ---")
+            print(f"  ID:       {item['identifier']}")
+            print(f"  ISSUER:   {item['issuer']}")
+            print(f"  EVENT:    {item['event']}")
+            print(f"  SEVERITY: {item['severity']}")
+            print(f"--------------------------------------")
+            
         ui_ready_event.clear()
         active_ui_window = None
         
-        audio_thread = threading.Thread(
-            target=audio_alert_worker,
-            args=(event_name, location_name, description, instructions),
-            daemon=True
-        )
+        audio_thread = threading.Thread(target=audio_alert_worker, args=(parsed_new_alerts,), daemon=True)
         audio_thread.start()
         
         trigger_visual_alert(
             template=CONFIG["UI_TEMPLATE"],
-            event=event_name,
-            location=location_name,
-            description=description,
-            instruction=instructions,
-            start_time=start_time,
-            end_time=end_time,
+            alerts_list=parsed_new_alerts,
+            flip_interval=CONFIG["FLIP_INTERVAL_SEC"],
             audio_worker_callback=capture_ui_reference
         )
-
-    if new_alerts_found and not CONFIG["TEST_MODE"]:
-        save_seen_alerts(seen_alerts)
-    elif not new_alerts_found:
+        if not CONFIG["TEST_MODE"]:
+            save_seen_alerts(seen_alerts)
+    else:
         print("[+] No new alerts tracked inside target perimeter.")
 
 def main():
     global CONFIG
     print("=== FOSS Public Alert Server Monitor ===")
-    
     menu = SettingsMenuWindow()
     menu.mainloop()
     
     if not menu.confirmed_start:
-        print("[-] Initialization canceled by user. Exiting engine.")
         return
         
     CONFIG = load_settings()
     check_audio_file()
-    
     seen_alerts = set() if CONFIG["TEST_MODE"] else load_seen_alerts()
-    
-    bbox = calculate_bounding_box(
-        CONFIG["HOME_LAT"], 
-        CONFIG["HOME_LON"], 
-        CONFIG["MONITOR_RADIUS_KM"]
-    )
-    
-    print(f"[*] Engine Initialized. Mode: {'[TESTING]' if CONFIG['TEST_MODE'] else '[PRODUCTION LURKING]'}")
+    bbox = calculate_bounding_box(CONFIG["HOME_LAT"], CONFIG["HOME_LON"], CONFIG["MONITOR_RADIUS_KM"])
     
     try:
         while True:
             check_for_alerts(bbox, seen_alerts)
-            
             if CONFIG["TEST_MODE"]:
-                print("[*] Test iteration completed. Change variables in UI menu to run live tracking.")
                 break
-                
             time.sleep(CONFIG["CHECK_INTERVAL_SEC"])
     except KeyboardInterrupt:
         print("\n[*] Monitoring stopped by user.")
