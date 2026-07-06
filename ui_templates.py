@@ -13,10 +13,10 @@ DEFAULT_SETTINGS = {
     "HOME_LON": -74.0060,
     "MONITOR_RADIUS_KM": 50.0,
     "CHECK_INTERVAL_SEC": 60,
-    "UI_TEMPLATE": "Red",
+    "UI_TEMPLATE": "US EAS",
     "FLIP_INTERVAL_SEC": 7,
     "PLAY_ALERT_TONE": True,
-    "ENABLE_TTS": True,  # Added key
+    "ENABLE_TTS": True,
     "ALERT_TONE_PATH": "alert_tone.wav",
     "TTS_VOICE_INDEX": 0,
     "TTS_RATE": 165,
@@ -51,7 +51,7 @@ class SettingsMenuWindow(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("FOSSWARN Alert Monitor - Configuration Setup")
-        self.geometry("500x610")  # Expanded height slightly to prevent layout squeeze
+        self.geometry("500x610")
         self.resizable(False, False)
         self.confirmed_start = False
         
@@ -62,7 +62,6 @@ class SettingsMenuWindow(tk.Tk):
         self.style = ttk.Style()
         self.style.theme_use("clam")
         
-        # Override TTK elements with dark theme values
         self.style.configure(".", background="#18181c", foreground="#e3e3e6")
         self.style.configure("TLabel", background="#18181c", foreground="#e3e3e6", font=("Arial", 10))
         self.style.configure("TLabelframe", background="#18181c", foreground="#a1a1a8", bordercolor="#2d2d34")
@@ -121,7 +120,7 @@ class SettingsMenuWindow(tk.Tk):
         ui_frame.pack(fill=tk.X, pady=5)
         
         ttk.Label(ui_frame, text="Theme Template:").grid(row=0, column=0, sticky=tk.W, padx=5, pady=4)
-        self.combo_template = ttk.Combobox(ui_frame, values=["Red", "Amber", "Gray", "Blue", "Black"], width=15, state="readonly")
+        self.combo_template = ttk.Combobox(ui_frame, values=["US EAS", "Canada Alert Ready", "Japan J-ALERT", "Red", "Amber", "Gray", "Blue", "Black"], width=20, state="readonly")
         self.combo_template.set(self.settings["UI_TEMPLATE"])
         self.combo_template.grid(row=0, column=1, padx=5, pady=4)
         
@@ -142,7 +141,6 @@ class SettingsMenuWindow(tk.Tk):
         self.var_tone = tk.BooleanVar(value=self.settings["PLAY_ALERT_TONE"])
         ttk.Checkbutton(audio_frame, text="Play Notification Siren Chime", variable=self.var_tone).grid(row=0, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
         
-        # Added Toggle Checkbutton for TTS engine
         self.var_tts = tk.BooleanVar(value=self.settings.get("ENABLE_TTS", True))
         ttk.Checkbutton(audio_frame, text="Enable TTS Voice Reading", variable=self.var_tts).grid(row=1, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
         
@@ -163,7 +161,7 @@ class SettingsMenuWindow(tk.Tk):
         self.var_test = tk.BooleanVar(value=self.settings["TEST_MODE"])
         ttk.Checkbutton(debug_frame, text="Enable Test Mode (Simulate Local Hazards On Launch)", variable=self.var_test).pack(side=tk.LEFT, anchor=tk.W)
         
-        # Start Action - Assigned explicit ipady and higher padding to fix the dark-mode layout compression issue
+        # Start Action
         btn_start = ttk.Button(main_frame, text="Initialize Alert Stream Monitor", command=self._on_confirm)
         btn_start.pack(fill=tk.X, ipady=10, pady=(15, 0))
         
@@ -177,7 +175,7 @@ class SettingsMenuWindow(tk.Tk):
             self.settings["FLIP_INTERVAL_SEC"] = int(self.ent_flip.get())
             self.settings["AUTO_CLOSE_SEC"] = int(self.ent_close.get())
             self.settings["PLAY_ALERT_TONE"] = self.var_tone.get()
-            self.settings["ENABLE_TTS"] = self.var_tts.get()  # Save toggle state
+            self.settings["ENABLE_TTS"] = self.var_tts.get()
             self.settings["ALERT_TONE_PATH"] = self.ent_tone_path.get()
             self.settings["TTS_VOICE_INDEX"] = int(self.ent_voice.get())
             self.settings["TEST_MODE"] = self.var_test.get()
@@ -186,16 +184,16 @@ class SettingsMenuWindow(tk.Tk):
             self.confirmed_start = True
             self.destroy()
         except ValueError:
-            messagebox.showerror("Validation Error", "Please ensure all coordinates, metrics, and integers contain valid numeric input configurations.")
+            messagebox.showerror("Validation Error", "Please ensure all parameters are configured with correct values.")
 
 
 class ResizableScrollableAlertWindow(tk.Tk):
-    """A fully resizable, scalable alert dashboard window featuring an adaptive layout and scrollable body text container."""
+    """A fully resizable, scalable alert dashboard window featuring adaptive localizations (US EAS, Canada, Japan)."""
     def __init__(self, theme_name, alerts_list, rotation_sec):
         super().__init__()
         self.title("Emergency Alert System")
-        self.geometry("750x550")
-        self.minsize(500, 400)
+        self.geometry("800x580")
+        self.minsize(550, 420)
         
         self.alerts = alerts_list
         self.base_rotation_ms = rotation_sec * 1000
@@ -203,15 +201,19 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.auto_close_job = None
         self.rotation_timer_id = None
         
-        # Streamlined color palettes including AMOLED Black
+        # Comprehensive theme configurations matching iconic broadcast screens
         themes = {
-            "Red":    {"bg": "#2b0404", "panel": "#520808", "header": "#ff4d4d", "text": "#ffffff", "accent": "#ffb3b3"},
-            "Amber":  {"bg": "#1c1202", "panel": "#382303", "header": "#ff9d00", "text": "#fcedd7", "accent": "#ffd494"},
-            "Gray":   {"bg": "#121314", "panel": "#242629", "header": "#cfd2d6", "text": "#ffffff", "accent": "#a1a6ab"},
-            "Blue":   {"bg": "#051329", "panel": "#0b264f", "header": "#3399ff", "text": "#ffffff", "accent": "#99ccff"},
-            "Black":  {"bg": "#000000", "panel": "#121212", "header": "#ffffff", "text": "#ffffff", "accent": "#e0e0e0"}
+            "US EAS":              {"bg": "#000000", "panel": "#111111", "header": "#ff0000", "text": "#ffffff", "accent": "#ffff00", "banner": "EMERGENCY ALERT SYSTEM", "font": "Courier New"},
+            "Canada Alert Ready":  {"bg": "#4a0000", "panel": "#1a0000", "header": "#ffffff", "text": "#ffffff", "accent": "#ffcc00", "banner": "ALERT READY / EN ALERTE", "font": "Arial"},
+            "Japan J-ALERT":       {"bg": "#002b49", "panel": "#001f35", "header": "#ff3b30", "text": "#ffffff", "accent": "#4cd964", "banner": "J-ALERT (全国瞬時警報システム)", "font": "MS Gothic"},
+            "Red":                 {"bg": "#2b0404", "panel": "#520808", "header": "#ff4d4d", "text": "#ffffff", "accent": "#ffb3b3", "banner": "EMERGENCY ALERT", "font": "Arial"},
+            "Amber":               {"bg": "#1c1202", "panel": "#382303", "header": "#ff9d00", "text": "#fcedd7", "accent": "#ffd494", "banner": "WARNING PROTOCOL", "font": "Arial"},
+            "Gray":                {"bg": "#121314", "panel": "#242629", "header": "#cfd2d6", "text": "#ffffff", "accent": "#a1a6ab", "banner": "INCIDENT UPDATE", "font": "Arial"},
+            "Blue":                {"bg": "#051329", "panel": "#0b264f", "header": "#3399ff", "text": "#ffffff", "accent": "#99ccff", "banner": "WEATHER SERVICE", "font": "Arial"},
+            "Black":               {"bg": "#000000", "panel": "#121212", "header": "#ffffff", "text": "#ffffff", "accent": "#e0e0e0", "banner": "ALERT DATA LINK", "font": "Arial"}
         }
-        self.colors = themes.get(theme_name, themes["Red"])
+        self.colors = themes.get(theme_name, themes["US EAS"])
+        self.font_family = self.colors["font"]
         
         self.configure(bg=self.colors["bg"])
         self._setup_dynamic_ui()
@@ -225,13 +227,13 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.header_panel = tk.Frame(self, bg=self.colors["panel"], bd=2, relief=tk.RAISED)
         self.header_panel.pack(fill=tk.X, side=tk.TOP, padx=10, pady=(10, 5))
         
-        # Navigation arrows are packed FIRST on the right to prevent being crowded out by text frames
+        # Arrow Navigation controls in the upper right corner
         if len(self.alerts) > 1:
             nav_container = tk.Frame(self.header_panel, bg=self.colors["panel"])
             nav_container.pack(side=tk.RIGHT, padx=15, fill=tk.Y)
             
             btn_prev = tk.Button(
-                nav_container, text="◀", font=("Arial", 11, "bold"),
+                nav_container, text="◀", font=(self.font_family, 12, "bold"),
                 fg=self.colors["text"], bg=self.colors["bg"], activebackground=self.colors["header"],
                 activeforeground=self.colors["bg"], relief=tk.GROOVE, bd=2, width=4,
                 command=lambda: self._navigate_alert(-1)
@@ -239,24 +241,24 @@ class ResizableScrollableAlertWindow(tk.Tk):
             btn_prev.pack(side=tk.LEFT, padx=3, pady=8)
             
             btn_next = tk.Button(
-                nav_container, text="▶", font=("Arial", 11, "bold"),
+                nav_container, text="▶", font=(self.font_family, 12, "bold"),
                 fg=self.colors["text"], bg=self.colors["bg"], activebackground=self.colors["header"],
                 activeforeground=self.colors["bg"], relief=tk.GROOVE, bd=2, width=4,
                 command=lambda: self._navigate_alert(1)
             )
             btn_next.pack(side=tk.LEFT, padx=3, pady=8)
             
-        # Left text container takes remaining space securely
+        # Left header description texts
         text_container = tk.Frame(self.header_panel, bg=self.colors["panel"])
         text_container.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(10, 0))
 
-        self.lbl_banner = tk.Label(text_container, text="EMERGENCY ALERT SYSTEM", font=("Arial", 16, "bold"), fg=self.colors["header"], bg=self.colors["panel"])
+        self.lbl_banner = tk.Label(text_container, text=self.colors["banner"], font=(self.font_family, 16, "bold"), fg=self.colors["header"], bg=self.colors["panel"])
         self.lbl_banner.pack(anchor="w", pady=(6, 0))
         
-        self.lbl_index = tk.Label(text_container, text="Alert 1 of 1", font=("Arial", 10, "bold"), fg=self.colors["accent"], bg=self.colors["panel"])
+        self.lbl_index = tk.Label(text_container, text="Alert 1 of 1", font=(self.font_family, 10, "bold"), fg=self.colors["accent"], bg=self.colors["panel"])
         self.lbl_index.pack(anchor="w", pady=(0, 6))
 
-        # Main Scrollable Canvas Container
+        # Main Scrollable Canvas Area
         self.outer_container = tk.Frame(self, bg=self.colors["bg"])
         self.outer_container.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
 
@@ -274,38 +276,38 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.canvas.bind("<Configure>", self._on_canvas_resize)
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
 
-        # Dynamic Body Fields
-        self.lbl_event = tk.Label(self.scroll_content_frame, text="Unknown Event Warning", font=("Arial", 18, "bold"), fg=self.colors["header"], bg=self.colors["bg"], justify=tk.LEFT)
+        # Dynamic Body layout blocks
+        self.lbl_event = tk.Label(self.scroll_content_frame, text="HAZARD WARNING", font=(self.font_family, 20, "bold"), fg=self.colors["header"], bg=self.colors["bg"], justify=tk.LEFT)
         self.lbl_event.pack(anchor="w", pady=(5, 2))
         
-        self.lbl_location = tk.Label(self.scroll_content_frame, text="Location: Loading perimeter zones...", font=("Arial", 11, "bold"), fg=self.colors["accent"], bg=self.colors["bg"], justify=tk.LEFT)
+        self.lbl_location = tk.Label(self.scroll_content_frame, text="Location: Boundary Scan...", font=(self.font_family, 12, "bold"), fg=self.colors["accent"], bg=self.colors["bg"], justify=tk.LEFT)
         self.lbl_location.pack(anchor="w", pady=2)
         
-        self.lbl_time = tk.Label(self.scroll_content_frame, text="Active: Until Further Notice", font=("Arial", 10, "italic"), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT)
+        self.lbl_time = tk.Label(self.scroll_content_frame, text="Active Timeline", font=(self.font_family, 10, "italic"), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT)
         self.lbl_time.pack(anchor="w", pady=(0, 10))
         
-        self.lbl_desc_title = tk.Label(self.scroll_content_frame, text="DETAILS & OBSERVATIONS:", font=("Arial", 11, "bold"), fg=self.colors["accent"], bg=self.colors["bg"])
+        self.lbl_desc_title = tk.Label(self.scroll_content_frame, text="DETAILS & SUMMARY INFO:", font=(self.font_family, 11, "bold"), fg=self.colors["accent"], bg=self.colors["bg"])
         self.lbl_desc_title.pack(anchor="w", pady=(5, 0))
         
-        self.lbl_desc = tk.Label(self.scroll_content_frame, text="", font=("Arial", 11), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT, anchor="w")
+        self.lbl_desc = tk.Label(self.scroll_content_frame, text="", font=(self.font_family, 12), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT, anchor="w")
         self.lbl_desc.pack(fill=tk.X, anchor="w", pady=(0, 10))
         
-        self.lbl_inst_title = tk.Label(self.scroll_content_frame, text="PROTECTION INSTRUCTIONS / ORDERS:", font=("Arial", 11, "bold"), fg=self.colors["header"], bg=self.colors["bg"])
+        self.lbl_inst_title = tk.Label(self.scroll_content_frame, text="TACTICAL SAFETY INSTRUCTIONS:", font=(self.font_family, 11, "bold"), fg=self.colors["header"], bg=self.colors["bg"])
         self.lbl_inst_title.pack(anchor="w", pady=(5, 0))
         
-        self.lbl_inst = tk.Label(self.scroll_content_frame, text="", font=("Arial", 11, "bold"), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT, anchor="w")
+        self.lbl_inst = tk.Label(self.scroll_content_frame, text="", font=(self.font_family, 12, "bold"), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT, anchor="w")
         self.lbl_inst.pack(fill=tk.X, anchor="w", pady=(0, 15))
         
         # Footer
         self.footer_panel = tk.Frame(self, bg=self.colors["panel"])
         self.footer_panel.pack(fill=tk.X, side=tk.BOTTOM, padx=10, pady=10)
         
-        self.lbl_issuer = tk.Label(self.footer_panel, text="Source: Broadcast Authority", font=("Arial", 9), fg=self.colors["text"], bg=self.colors["panel"])
+        self.lbl_issuer = tk.Label(self.footer_panel, text="Source Node", font=(self.font_family, 9), fg=self.colors["text"], bg=self.colors["panel"])
         self.lbl_issuer.pack(side=tk.LEFT, padx=8, pady=5)
 
     def _on_canvas_resize(self, event):
         self.canvas.itemconfig(self.canvas_window_id, width=event.width)
-        wrap_width = event.width - 20
+        wrap_width = event.width - 25
         if wrap_width > 100:
             self.lbl_event.configure(wraplength=wrap_width)
             self.lbl_location.configure(wraplength=wrap_width)
@@ -322,13 +324,13 @@ class ResizableScrollableAlertWindow(tk.Tk):
         alert = self.alerts[self.current_idx]
         self.canvas.yview_moveto(0)
         
-        self.lbl_index.config(text=f"Viewing Active Threat {self.current_idx + 1} of {len(self.alerts)}")
-        self.lbl_event.config(text=alert.get("event", "Public Hazard Alert").upper())
-        self.lbl_location.config(text=f"Target Perimeter: {alert.get('location', 'Regional Vicinity Bounds')}")
-        self.lbl_time.config(text=f"Effective: {alert.get('start_time', 'Immediate')}  ->  Expires: {alert.get('end_time', 'Continuous')}")
-        self.lbl_desc.config(text=alert.get("description", "No detailed operational description provided."))
-        self.lbl_inst.config(text=alert.get("instruction", "Observe standard situational safety directives."))
-        self.lbl_issuer.config(text=f"Reporting Authority Node: {alert.get('issuer', 'Unknown Base Platform Server')}")
+        self.lbl_index.config(text=f"Threat Stream {self.current_idx + 1} of {len(self.alerts)}")
+        self.lbl_event.config(text=alert.get("event", "Hazard Emergency").upper())
+        self.lbl_location.config(text=f"Target Perimeter: {alert.get('location', 'All Local Basins')}")
+        self.lbl_time.config(text=f"Effective: {alert.get('start_time', 'Immediate')} -> Expires: {alert.get('end_time', 'Continuous')}")
+        self.lbl_desc.config(text=alert.get("description", "No explicit technical log details found."))
+        self.lbl_inst.config(text=alert.get("instruction", "Observe local safety management directives."))
+        self.lbl_issuer.config(text=f"Reporting Agency: {alert.get('issuer', 'FOSSWARN Node Network')}")
 
     def _schedule_next_rotation(self, delay_ms):
         if self.rotation_timer_id:
@@ -348,7 +350,6 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.current_idx = (self.current_idx + step) % len(self.alerts)
         self.display_current_alert()
         
-        # Reset and append 8 seconds to the normal interval loop
         extended_delay = self.base_rotation_ms + 8000
         self._schedule_next_rotation(extended_delay)
 
