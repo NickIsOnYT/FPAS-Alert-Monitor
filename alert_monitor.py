@@ -11,8 +11,11 @@ CONFIG = {}
 API_BASE_URL = "https://alerts.kde.org"
 SEEN_ALERTS_FILE = "seen_alerts.json"
 
+# Synchronization events to cleanly pass the window reference between threads
+ui_ready_event = threading.Event()
+active_ui_window = None
+
 def check_audio_file():
-    """Checks if the audio file exists at startup to prevent repetitive errors."""
     if CONFIG["PLAY_ALERT_TONE"]:
         if not os.path.exists(CONFIG["ALERT_TONE_PATH"]):
             print(f"[-] Warning: Audio file '{CONFIG['ALERT_TONE_PATH']}' not found.")
@@ -22,11 +25,10 @@ def check_audio_file():
             print(f"[+] Audio file verification successful: '{CONFIG['ALERT_TONE_PATH']}' loaded.")
 
 def play_sound(file_path):
-    """Cross-platform utility to play a WAV file asynchronously."""
-    if os.name == 'nt':  # Windows
+    if os.name == 'nt':
         import winsound
         winsound.PlaySound(file_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
-    else:  # Linux / macOS fallback
+    else:
         import subprocess
         for player in ['aplay', 'paplay', 'afplay', 'play']:
             try:
@@ -36,7 +38,8 @@ def play_sound(file_path):
                 continue
 
 def audio_alert_worker(event_name, location_name, description, instructions):
-    """Background worker that handles chime playback and TTS generation sequentially without blocking the GUI."""
+    """Background worker that runs TTS and sequentially instructs the UI window to begin auto-close sequences."""
+    global active_ui_window
     try:
         if CONFIG["PLAY_ALERT_TONE"]:
             play_sound(CONFIG["ALERT_TONE_PATH"])
@@ -53,11 +56,24 @@ def audio_alert_worker(event_name, location_name, description, instructions):
         tts_text = f"New alert: {event_name} for {location_name}. {description}. {instructions}."
         engine.say(tts_text)
         engine.runAndWait()
+        
+        # Audio is completely done talking. Wait for UI window object instantiation if needed
+        ui_ready_event.wait(timeout=5)
+        
+        if active_ui_window and CONFIG["AUTO_CLOSE_SEC"] > 0:
+            print(f"[*] TTS finished. Starting {CONFIG['AUTO_CLOSE_SEC']}s window auto-close countdown...")
+            active_ui_window.schedule_auto_close(CONFIG["AUTO_CLOSE_SEC"])
+            
     except Exception as e:
         print(f"[-] Audio worker background exception: {e}")
 
+def capture_ui_reference(window_instance):
+    """Callback triggered within the main thread immediately before launching mainloop to lock thread contexts."""
+    global active_ui_window
+    active_ui_window = window_instance
+    ui_ready_event.set()
+
 def calculate_bounding_box(lat, lon, radius_km):
-    """Calculates a bounding box centered on a coordinate given a radius."""
     center = (lat, lon)
     north = distance(kilometers=radius_km).destination(center, 0).latitude
     south = distance(kilometers=radius_km).destination(center, 180).latitude
@@ -85,6 +101,7 @@ def save_seen_alerts(seen_set):
         json.dump(list(seen_set), f)
 
 def check_for_alerts(bbox, seen_alerts):
+    global active_ui_window
     if CONFIG["TEST_MODE"]:
         print(f"[*] [TEST MODE ACTIVE] Simulating a brief delay of {CONFIG['TEST_START_DELAY_SEC']}s...")
         time.sleep(CONFIG["TEST_START_DELAY_SEC"])
@@ -103,6 +120,8 @@ def check_for_alerts(bbox, seen_alerts):
                 "urgency": "Immediate",
                 "severity": "Severe",
                 "certainty": "Observed",
+                "effective": "2026-07-06T01:00:00Z",
+                "expires": "2026-07-06T05:00:00Z",
                 "headline": "Local script integration test is functioning properly.",
                 "description": "This is a simulated weather alert checking your audio setup, parsing structures, and voice pacing.",
                 "instruction": "Please confirm that you can hear this text clearly and adjust your system parameters as necessary.",
@@ -148,14 +167,22 @@ def check_for_alerts(bbox, seen_alerts):
         event_name = info.get("event", "Unknown Alert")
         description = info.get("description", "No description provided.")
         instructions = info.get("instruction", "No specific instructions provided.")
+        start_time = info.get("effective", "Immediate Activation")
+        end_time = info.get("expires", "Until Further Notice")
         
         area_info = info.get("area", {})
         location_name = area_info.get("areaDesc", "Unknown Location")
         
         print(f"\n[!] ALERT DETECTED: {event_name}")
         print(f"Location: {location_name}")
+        print(f"Effective: {start_time}")
+        print(f"Expires: {end_time}")
         print(f"Description: {description}")
         print(f"Instructions: {instructions}")
+        
+        # Reset thread states prior to launch loop
+        ui_ready_event.clear()
+        active_ui_window = None
         
         audio_thread = threading.Thread(
             target=audio_alert_worker,
@@ -169,7 +196,10 @@ def check_for_alerts(bbox, seen_alerts):
             event=event_name,
             location=location_name,
             description=description,
-            instruction=instructions
+            instruction=instructions,
+            start_time=start_time,
+            end_time=end_time,
+            audio_worker_callback=capture_ui_reference
         )
 
     if new_alerts_found and not CONFIG["TEST_MODE"]:
