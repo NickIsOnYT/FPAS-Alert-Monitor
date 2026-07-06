@@ -42,13 +42,13 @@ class SettingsMenuWindow(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("FPAS Monitor Settings")
-        self.geometry("450x740")
+        self.geometry("450x780")  # Slightly expanded window height to accommodate new field smoothly
         self.resizable(False, False)
         
         self.current_settings = load_settings()
         self.confirmed_start = False
         
-        scroll_frame = ctk.CTkScrollableFrame(self, width=420, height=640, fg_color="transparent")
+        scroll_frame = ctk.CTkScrollableFrame(self, width=420, height=680, fg_color="transparent")
         scroll_frame.pack(pady=10, padx=10, fill="both", expand=True)
         
         title_label = ctk.CTkLabel(scroll_frame, text="System Parameter Configuration", font=("Arial", 18, "bold"))
@@ -73,6 +73,12 @@ class SettingsMenuWindow(ctk.CTk):
         self.template_dropdown = ctk.CTkOptionMenu(scroll_frame, values=["US", "CA", "JP", "UK", "AU", "EU"], width=380)
         self.template_dropdown.set(self.current_settings["UI_TEMPLATE"])
         self.template_dropdown.pack(pady=5, padx=20)
+
+        # NEW: Alert Tone Audio File Path Field Configuration
+        ctk.CTkLabel(scroll_frame, text="Alert Chime Audio File Path (.wav):", font=("Arial", 12, "bold")).pack(anchor="w", padx=20)
+        self.tone_path_entry = ctk.CTkEntry(scroll_frame, width=380, placeholder_text="e.g. alert_tone.wav")
+        self.tone_path_entry.insert(0, str(self.current_settings.get("ALERT_TONE_PATH", "alert_tone.wav")))
+        self.tone_path_entry.pack(pady=5, padx=20)
         
         ctk.CTkLabel(scroll_frame, text="TTS Voice Index Integer:", font=("Arial", 12, "bold")).pack(anchor="w", padx=20)
         self.voice_entry = ctk.CTkEntry(scroll_frame, width=380)
@@ -113,6 +119,11 @@ class SettingsMenuWindow(ctk.CTk):
         except ValueError:
             print("[-] Formatting validation error: Input parameter calculations invalid.")
             return
+            
+        # Extract audio target config securely
+        input_path = self.tone_path_entry.get().strip()
+        self.current_settings["ALERT_TONE_PATH"] = input_path if input_path else "alert_tone.wav"
+        
         self.current_settings["UI_TEMPLATE"] = self.template_dropdown.get()
         self.current_settings["PLAY_ALERT_TONE"] = self.tone_switch.get() == 1
         self.current_settings["TEST_MODE"] = self.test_switch.get() == 1
