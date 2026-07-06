@@ -1,3 +1,4 @@
 requests>=2.31.0
 geopy>=2.4.1
 pyttsx3>=2.90
+gTTS>=2.5.0
