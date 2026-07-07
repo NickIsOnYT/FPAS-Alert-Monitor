@@ -308,7 +308,6 @@ def check_for_alerts(bbox, seen_alerts):
         counter_lock = threading.Lock()
         status_dict = {"downloaded": 0, "total": total_unseen}
 
-        # Multi-threaded download process remains fully operational
         with ThreadPoolExecutor(max_workers=min(16, total_unseen)) as executor:
             future_to_id = {executor.submit(fetch_single_alert_details, aid, seen_alerts, counter_lock, status_dict): aid for aid in unseen_ids}
             for future in as_completed(future_to_id):
@@ -316,18 +315,21 @@ def check_for_alerts(bbox, seen_alerts):
                 if result:
                     seen_alerts[result["identifier"]] = result["end_time"]
                     parsed_new_alerts.append(result)
-        print("")  # Break line clear from carriage return terminal prints
+        print("")
 
     if parsed_new_alerts:
         print(f"[!] Successfully processed {len(parsed_new_alerts)} active feeds.")
         ui_ready_event.clear()
         active_ui_window = None
         
+        # Save tracking data to disk BEFORE triggering the blocking Tkinter loop
+        if not CONFIG["TEST_MODE"]: 
+            save_seen_alerts(seen_alerts)
+        
         audio_thread = threading.Thread(target=audio_alert_worker, args=(parsed_new_alerts,), daemon=True)
         audio_thread.start()
         
         trigger_visual_alert(CONFIG["UI_TEMPLATE"], parsed_new_alerts, CONFIG["FLIP_INTERVAL_SEC"], capture_ui_reference)
-        if not CONFIG["TEST_MODE"]: save_seen_alerts(seen_alerts)
 
 def main():
     global CONFIG
