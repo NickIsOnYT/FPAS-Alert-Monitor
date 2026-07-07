@@ -160,9 +160,8 @@ def run_direct_espeak_ng(alert_list):
                 "-a", str(volume),
                 script
             ]
-            # Using subprocess.run ensures alert 1 finishes completely before alert 2 starts
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(0.5) # Short breathing room gap between distinct alert reads
+            time.sleep(0.5)
         except FileNotFoundError:
             print(f"    [-] Execution Error: '{espeak_executable}' was not found.")
             break
@@ -251,6 +250,12 @@ def fetch_single_alert_details(alert_id, seen_alerts, counter_lock, status_dict)
         detail_resp = requests.get(f"{API_BASE_URL}/alert/{alert_id}", timeout=7)
         if detail_resp.status_code == 200:
             root = ET.fromstring(detail_resp.content)
+            
+            # Safely increment downloaded count and log current progress across threads
+            with counter_lock:
+                status_dict["downloaded"] += 1
+                print(f"\r[*] Pulling active threat definitions: [{status_dict['downloaded']}/{status_dict['total']}] entries processed...", end="", flush=True)
+
             return {
                 "identifier": str(alert_id),
                 "issuer": find_xml_text(root, "sender", "Unknown Authority"),
@@ -299,6 +304,7 @@ def check_for_alerts(bbox, seen_alerts):
         counter_lock = threading.Lock()
         status_dict = {"downloaded": 0, "total": total_unseen}
 
+        # Multi-threaded download process remains fully operational
         with ThreadPoolExecutor(max_workers=min(16, total_unseen)) as executor:
             future_to_id = {executor.submit(fetch_single_alert_details, aid, seen_alerts, counter_lock, status_dict): aid for aid in unseen_ids}
             for future in as_completed(future_to_id):
@@ -306,7 +312,7 @@ def check_for_alerts(bbox, seen_alerts):
                 if result:
                     seen_alerts[result["identifier"]] = result["end_time"]
                     parsed_new_alerts.append(result)
-        print("")
+        print("")  # Break line clear from carriage return terminal prints
 
     if parsed_new_alerts:
         print(f"[!] Successfully processed {len(parsed_new_alerts)} active feeds.")
