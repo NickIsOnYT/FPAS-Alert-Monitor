@@ -124,6 +124,10 @@ def run_direct_espeak_ng(alert_list):
     for idx, alert in enumerate(alert_list):
         raw_lang = alert.get("language", fallback_lang).split("-")[0].lower()
         
+        # Normalize 2-letter Chinese strings to espeak-ng's modern 3-letter ISO code
+        if raw_lang == "zh":
+            raw_lang = "cmn"
+        
         event_str = alert['event']
         loc_str = alert['location']
         desc_str = alert['description']
