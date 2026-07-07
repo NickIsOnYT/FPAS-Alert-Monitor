@@ -10,6 +10,10 @@ from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from geopy.distance import distance
 
+# 100% Offline Machine Translation Engines
+import argostranslate.package
+import argostranslate.translate
+
 from ui_templates import trigger_visual_alert, load_settings, SettingsMenuWindow
 
 CONFIG = {}
@@ -20,6 +24,56 @@ SEEN_ALERTS_FILE = os.path.join(SCRIPT_DIR, "seen_alerts.json")
 
 ui_ready_event = threading.Event()
 active_ui_window = None
+
+# Thread-safe translation handle
+offline_translator = None
+
+def init_offline_translation(from_code="ja", to_code="en"):
+    global offline_translator
+    print(f"[*] Initializing local offline translator [{from_code} -> {to_code}]...")
+    try:
+        installed_languages = argostranslate.translate.get_installed_languages()
+        from_lang = list(filter(lambda x: x.code == from_code, installed_languages))
+        to_lang = list(filter(lambda x: x.code == to_code, installed_languages))
+        
+        if from_lang and to_lang:
+            offline_translator = from_lang[0].get_translation(to_lang[0])
+            print("[+] Local translation package model loaded from storage.")
+            return
+
+        print(f"[*] Local translation model not found. Fetching '{from_code}_{to_code}' package (First-time setup only)...")
+        argostranslate.package.update_package_index()
+        available_packages = argostranslate.package.get_available_packages()
+        
+        package_to_install = next(
+            filter(lambda x: x.from_code == from_code and x.to_code == to_code, available_packages), 
+            None
+        )
+        
+        if package_to_install:
+            download_path = package_to_install.download()
+            argostranslate.package.install_from_path(download_path)
+            
+            installed_languages = argostranslate.translate.get_installed_languages()
+            from_lang = list(filter(lambda x: x.code == from_code, installed_languages))[0]
+            to_lang = list(filter(lambda x: x.code == to_code, installed_languages))[0]
+            offline_translator = from_lang.get_translation(to_lang)
+            print("[+] Local machine translation system configured successfully.")
+        else:
+            print(f"[-] Could not find an offline translation package for {from_code} -> {to_code}.")
+    except Exception as e:
+        print(f"[-] Error setting up offline translation package: {e}")
+
+def local_translate(text):
+    global offline_translator
+    if not text.strip():
+        return ""
+    try:
+        if offline_translator:
+            return offline_translator.translate(text)
+    except Exception as e:
+        print(f"[-] Local translation computation failure: {e}")
+    return re.sub(r'[^\x00-\x7F]+', ' ', text)
 
 def check_audio_file():
     if CONFIG["PLAY_ALERT_TONE"]:
@@ -46,22 +100,9 @@ def play_sound(file_path, async_mode=True):
             except FileNotFoundError:
                 continue
 
-# Lightweight character dictionary translation layer to safely pronounce the mock items
-def romanize_japanese_text(text):
-    translations = {
-        "大雨特別警報": "Ooame Tokubetsu Keihou. Special Heavy Rain Warning.",
-        "大雨と暴風の影響地域": "Ooame to boufuu no eikyou chiiki. Regions affected by torrential rain and gales.",
-        "安全な場所に避難してください": "Anzen na basho ni heinan shite kudasai. Please evacuate to a safe location.",
-        "東京港": "Tokyo Kou. Tokyo Port."
-    }
-    for kanji, romaji in translations.items():
-        text = text.replace(kanji, romaji)
-    return text
-
-
 def run_direct_espeak_ng(alert_list):
     total_alerts = len(alert_list)
-    print(f"[*] Community eSpeak NG Robotic Engine Active. Processing {total_alerts} items...")
+    print(f"[*] Audio Engine Processing {total_alerts} items sequentially...")
 
     rate = CONFIG.get("TTS_RATE", 160)
     volume = int(CONFIG.get("TTS_VOLUME", 1.0) * 100)
@@ -80,64 +121,54 @@ def run_direct_espeak_ng(alert_list):
                 espeak_executable = path
                 break
 
-    temp_tts_path = os.path.join(SCRIPT_DIR, "temp_tts_payload.txt")
-
     for idx, alert in enumerate(alert_list):
         raw_lang = alert.get("language", fallback_lang).split("-")[0].lower()
-        voice_tag = "ja" if raw_lang in ["ja", "jp"] else raw_lang
-
+        
         event_str = alert['event']
         loc_str = alert['location']
         desc_str = alert['description']
         inst_str = alert['instruction']
 
-        if voice_tag == "ja":
-            # Using natural spoken phrases instead of strict punctuation characters
+        if raw_lang in ["ja", "jp"]:
+            print(f"    [*] Translating Japanese via local model neural pipeline for item {idx + 1}...")
+            t_event = local_translate(event_str)
+            t_loc = local_translate(loc_str)
+            t_desc = local_translate(desc_str)
+            t_inst = local_translate(inst_str)
+            
             script = (
-                f"通知 {idx + 1}。 "
-                f"対象は、{loc_str}、{event_str}。 "
-                f"詳細は、{desc_str}。 対処方法は、{inst_str}。"
+                f"Emergency announcement, alert {idx + 1} of {total_alerts}. "
+                f"Target area: {t_loc}. Event: {t_event}. "
+                f"Details: {t_desc}. Action required: {t_inst}."
             )
-            # Remove any raw structural punctuation or math operators that trigger Unicode character readings
-            script = re.sub(r'[/／:：\(\)（）\[\]【】\-\s]+', ' ', script)
+            current_voice = f"en{variant}"  
         else:
             script = (
                 f"Alert {idx + 1} of {total_alerts}. "
                 f"Notification: {event_str} for {loc_str}. "
                 f"{desc_str}. {inst_str}."
             )
+            current_voice = f"{raw_lang}{variant}"
 
-        print(f"    [*] Synthesizing feed item {idx + 1}... Voice Config: [{voice_tag}{variant}]")
-        
+        print(f"    [*] Synthesizing item {idx + 1} via eSpeak NG... [{current_voice}]")
         try:
-            with open(temp_tts_path, "w", encoding="utf-8") as temp_file:
-                temp_file.write(script)
-
             cmd = [
                 espeak_executable,
-                "-v", f"{voice_tag}{variant}",
+                "-v", current_voice,
                 "-s", str(rate),
                 "-p", str(pitch),
                 "-a", str(volume),
-                "-f", temp_tts_path
+                script
             ]
-
-            process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            process.wait()
-            
+            # Using subprocess.run ensures alert 1 finishes completely before alert 2 starts
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.5) # Short breathing room gap between distinct alert reads
         except FileNotFoundError:
             print(f"    [-] Execution Error: '{espeak_executable}' was not found.")
             break
         except Exception as e:
             print(f"    [-] Subprocess runtime failure: {e}")
             break
-        finally:
-            if os.path.exists(temp_tts_path):
-                try:
-                    os.remove(temp_tts_path)
-                except Exception:
-                    pass
-
 
 def audio_alert_worker(alert_list):
     global active_ui_window
@@ -154,7 +185,6 @@ def audio_alert_worker(alert_list):
         ui_ready_event.wait(timeout=2)
         if active_ui_window and CONFIG["AUTO_CLOSE_SEC"] > 0:
             active_ui_window.schedule_auto_close(CONFIG["AUTO_CLOSE_SEC"])
-            
     except Exception as e:
         print(f"[-] Audio worker background exception: {e}")
 
@@ -167,7 +197,6 @@ def calculate_bounding_box(lat, lon, radius_km):
     MAX_EARTH_RADIUS_KM = 20037.5
     if radius_km >= MAX_EARTH_RADIUS_KM:
         return {"min_lat": -90.0, "max_lat": 90.0, "min_lon": -180.0, "max_lon": 180.0}
-        
     center = (lat, lon)
     north = distance(kilometers=radius_km).destination(center, 0).latitude
     south = distance(kilometers=radius_km).destination(center, 180).latitude
@@ -184,8 +213,7 @@ def load_seen_alerts():
             with open(SEEN_ALERTS_FILE, 'r') as f:
                 data = json.load(f)
                 return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
+        except Exception: return {}
     return {}
 
 def save_seen_alerts(seen_dict):
@@ -201,17 +229,14 @@ def parse_iso_timestamp(timestamp_str):
     try:
         ts = timestamp_str.replace("Z", "+00:00")
         return datetime.fromisoformat(ts)
-    except Exception:
-        return None
+    except Exception: return None
 
 def prune_expired_alerts(seen_dict):
-    if not seen_dict:
-        return seen_dict
+    if not seen_dict: return seen_dict
     now = datetime.now(timezone.utc)
     expired_keys = [k for k, v in seen_dict.items() if parse_iso_timestamp(v) and parse_iso_timestamp(v) < now]
     if expired_keys:
-        for k in expired_keys:
-            del seen_dict[k]
+        for k in expired_keys: del seen_dict[k]
         save_seen_alerts(seen_dict)
     return seen_dict
 
@@ -231,15 +256,14 @@ def fetch_single_alert_details(alert_id, seen_alerts, counter_lock, status_dict)
                 "issuer": find_xml_text(root, "sender", "Unknown Authority"),
                 "event": find_xml_text(root, "event", "Unknown Alert"),
                 "severity": find_xml_text(root, "severity", "Unknown"),
-                "language": find_xml_text(root, "language", "en-US"),
+                "language": find_xml_text(root, "language", "ja-JP"),
                 "description": find_xml_text(root, "description", "No description provided."),
                 "instruction": find_xml_text(root, "instruction", "No specific instructions provided."),
                 "start_time": find_xml_text(root, "effective", "Immediate Activation"),
                 "end_time": find_xml_text(root, "expires", "Until Further Notice"),
                 "location": find_xml_text(root, "areaDesc", "Unknown Location")
             }
-    except Exception:
-        pass
+    except Exception: pass
     return None
 
 def check_for_alerts(bbox, seen_alerts):
@@ -256,6 +280,8 @@ def check_for_alerts(bbox, seen_alerts):
             {"identifier": "MOCK-3", "issuer": "dsns.gov.ua", "event": "Повітряна Тривога", "severity": "Extreme", "language": "uk-UA", "description": "Зафіксовано активність стратегічної авіації.", "instruction": "Негайно прямуйте до укриття.", "start_time": "Now", "end_time": "Later", "location": "Київ"}
         ]
     else:
+        print(f"[*] Checking FOSS Public Alert Server for updates... ({datetime.now().strftime('%H:%M:%S')})")
+        
         params = {"min_lat": bbox["min_lat"], "max_lat": bbox["max_lat"], "min_lon": bbox["min_lon"], "max_lon": bbox["max_lon"]}
         try:
             response = requests.get(f"{API_BASE_URL}/alert/area", params=params, timeout=12)
@@ -296,12 +322,14 @@ def check_for_alerts(bbox, seen_alerts):
 def main():
     global CONFIG
     print("=== FOSS Public Alert Server Monitor ===")
-
     menu = SettingsMenuWindow()
     menu.mainloop()
     if not menu.confirmed_start: return
     CONFIG = load_settings()
     check_audio_file()
+    
+    init_offline_translation("ja", "en")
+    
     seen_alerts = {} if CONFIG["TEST_MODE"] else load_seen_alerts()
     bbox = calculate_bounding_box(CONFIG["HOME_LAT"], CONFIG["HOME_LON"], CONFIG["MONITOR_RADIUS_KM"])
     try:

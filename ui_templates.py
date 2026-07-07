@@ -37,8 +37,7 @@ def load_settings():
                     if k not in loaded:
                         loaded[k] = v
                 return loaded
-        except Exception:
-            return DEFAULT_SETTINGS
+        except Exception: return DEFAULT_SETTINGS
     return DEFAULT_SETTINGS
 
 def save_settings(settings_dict):
@@ -47,7 +46,6 @@ def save_settings(settings_dict):
             json.dump(settings_dict, f, indent=4)
     except Exception as e:
         print(f"[-] Error writing configuration file: {e}")
-
 
 class SettingsMenuWindow(tk.Tk):
     def __init__(self):
@@ -58,7 +56,6 @@ class SettingsMenuWindow(tk.Tk):
         self.confirmed_start = False
         
         self.settings = load_settings()
-        
         self.configure(bg="#18181c")
         self.style = ttk.Style()
         self.style.theme_use("clam")
@@ -127,21 +124,21 @@ class SettingsMenuWindow(tk.Tk):
         self.ent_close.insert(0, str(self.settings["AUTO_CLOSE_SEC"]))
         self.ent_close.grid(row=1, column=1, padx=5, pady=4)
         
-        audio_frame = ttk.LabelFrame(main_frame, text=" Audio Tone & Community eSpeak NG Configuration ", padding="10")
+        audio_frame = ttk.LabelFrame(main_frame, text=" Audio Tone & Direct eSpeak NG Configuration ", padding="10")
         audio_frame.pack(fill=tk.X, pady=4)
         
         self.var_tone = tk.BooleanVar(value=self.settings["PLAY_ALERT_TONE"])
         ttk.Checkbutton(audio_frame, text="Play Notification Siren Chime", variable=self.var_tone).grid(row=0, column=0, columnspan=2, sticky=tk.W, padx=5, pady=2)
         
         self.var_tts = tk.BooleanVar(value=self.settings.get("ENABLE_TTS", True))
-        ttk.Checkbutton(audio_frame, text="Enable eSpeak NG Robot Engine", variable=self.var_tts).grid(row=0, column=2, columnspan=2, sticky=tk.W, padx=5, pady=2)
+        ttk.Checkbutton(audio_frame, text="Enable Speech Output Pipeline", variable=self.var_tts).grid(row=0, column=2, columnspan=2, sticky=tk.W, padx=5, pady=2)
         
         ttk.Label(audio_frame, text="Siren Path:").grid(row=1, column=0, sticky=tk.W, padx=5, pady=4)
         self.ent_tone_path = ttk.Entry(audio_frame, width=16)
         self.ent_tone_path.insert(0, self.settings["ALERT_TONE_PATH"])
         self.ent_tone_path.grid(row=1, column=1, padx=5, pady=4)
         
-        ttk.Label(audio_frame, text="Fallback Accent:").grid(row=1, column=2, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Default Voice:").grid(row=1, column=2, sticky=tk.W, padx=5, pady=4)
         self.combo_voice = ttk.Combobox(audio_frame, values=["en (English)", "ja (Japanese)", "uk (Ukrainian)", "es (Spanish)", "de (German)", "fr (French)"], width=16, state="readonly")
         self.combo_voice.grid(row=1, column=3, padx=5, pady=4)
         
@@ -155,7 +152,7 @@ class SettingsMenuWindow(tk.Tk):
         if not matched: self.combo_voice.current(0)
         
         ttk.Label(audio_frame, text="Voice Variant:").grid(row=2, column=0, sticky=tk.W, padx=5, pady=4)
-        self.combo_variant = ttk.Combobox(audio_frame, values=["+m1 (Male 1)", "+m3 (Male 3)", "+m7 (Male 7)", "+f1 (Female 1)", "+f2 (Female 2)", "+whisper", "+croak"], width=16, state="readonly")
+        self.combo_variant = ttk.Combobox(audio_frame, values=["+m1 (Male 1)", "+m3 (Male 3)", "+m7 (Male 7)", "+f1 (Female 1)", "+f2 (Female 2)"], width=16, state="readonly")
         self.combo_variant.set(self.settings.get("TTS_VARIANT", "+m3"))
         self.combo_variant.grid(row=2, column=1, padx=5, pady=4)
 
@@ -174,7 +171,6 @@ class SettingsMenuWindow(tk.Tk):
         self.ent_vol.insert(0, str(self.settings["TTS_VOLUME"]))
         self.ent_vol.grid(row=3, column=3, padx=5, pady=4)
 
-        # Voice preview tool trigger button
         btn_test_audio = ttk.Button(audio_frame, text="🔊 Test Audio Tuning", command=self._preview_voice_configuration)
         btn_test_audio.grid(row=4, column=0, columnspan=4, sticky="ew", padx=5, pady=(8, 2))
         
@@ -198,11 +194,14 @@ class SettingsMenuWindow(tk.Tk):
             voice_tag = "ja" if selected_voice in ["ja", "jp"] else selected_voice
 
             if voice_tag == "ja":
-                test_script = "これは音声合成エンジンのテストです。"
+                test_script = "This is a direct text to speech translation system test loop."
+                current_voice = f"en{variant}"
             elif voice_tag == "uk":
                 test_script = "Це тест двигуна мовлення." 
+                current_voice = f"uk{variant}"
             else:
                 test_script = "This is a text to speech engine test."
+                current_voice = f"{voice_tag}{variant}"
 
             espeak_executable = "espeak-ng"
             common_windows_paths = [
@@ -214,19 +213,14 @@ class SettingsMenuWindow(tk.Tk):
                     espeak_executable = path
                     break
 
-            temp_preview_path = os.path.join(SCRIPT_DIR, "temp_preview_payload.txt")
-            with open(temp_preview_path, "w", encoding="utf-8") as temp_file:
-                temp_file.write(test_script)
-
             cmd = [
                 espeak_executable,
-                "-v", f"{voice_tag}{variant}",
+                "-v", current_voice,
                 "-s", str(rate),
                 "-p", str(pitch),
                 "-a", str(volume),
-                "-f", temp_preview_path
+                test_script
             ]
-            
             subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             
         except Exception as e:
@@ -259,7 +253,6 @@ class SettingsMenuWindow(tk.Tk):
             self.destroy()
         except ValueError:
             messagebox.showerror("Validation Error", "Please ensure all parameters are configured correctly.")
-
 
 class ResizableScrollableAlertWindow(tk.Tk):
     def __init__(self, theme_name, alerts_list, rotation_sec):
@@ -347,6 +340,10 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.lbl_event = tk.Label(self.scroll_content_frame, text="HAZARD WARNING", font=(self.font_family, 20, "bold"), fg=self.colors["header"], bg=self.colors["bg"], justify=tk.LEFT)
         self.lbl_event.pack(anchor="w", pady=(5, 2))
         
+        # Severity Metric Badge Element Hook
+        self.lbl_severity = tk.Label(self.scroll_content_frame, text="SEVERITY: UNKNOWN", font=(self.font_family, 11, "bold"), fg=self.colors["accent"], bg=self.colors["bg"], justify=tk.LEFT)
+        self.lbl_severity.pack(anchor="w", pady=(0, 2))
+        
         self.lbl_location = tk.Label(self.scroll_content_frame, text="Location: Boundary Scan...", font=(self.font_family, 12, "bold"), fg=self.colors["accent"], bg=self.colors["bg"], justify=tk.LEFT)
         self.lbl_location.pack(anchor="w", pady=2)
         
@@ -376,6 +373,7 @@ class ResizableScrollableAlertWindow(tk.Tk):
         wrap_width = event.width - 25
         if wrap_width > 100:
             self.lbl_event.configure(wraplength=wrap_width)
+            self.lbl_severity.configure(wraplength=wrap_width)
             self.lbl_location.configure(wraplength=wrap_width)
             self.lbl_desc.configure(wraplength=wrap_width)
             self.lbl_inst.configure(wraplength=wrap_width)
@@ -384,14 +382,17 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
     def display_current_alert(self):
-        if not self.alerts or self.current_idx >= len(self.alerts):
-            return
-            
+        if not self.alerts or self.current_idx >= len(self.alerts): return
         alert = self.alerts[self.current_idx]
         self.canvas.yview_moveto(0)
         
         self.lbl_index.config(text=f"Threat Stream {self.current_idx + 1} of {len(self.alerts)}")
-        self.lbl_event.config(text=alert.get("event", "Hazard Emergency").upper())
+        event_text = str(alert.get("event", "Hazard Emergency")).upper()
+        self.lbl_event.config(text=event_text)
+        
+        severity_text = str(alert.get("severity", "Unknown")).upper()
+        self.lbl_severity.config(text=f"SEVERITY: {severity_text}")
+        
         self.lbl_location.config(text=f"Target Perimeter: {alert.get('location', 'All Local Basins')}")
         self.lbl_time.config(text=f"Effective: {alert.get('start_time', 'Immediate')} -> Expires: {alert.get('end_time', 'Continuous')}")
         self.lbl_desc.config(text=alert.get("description", "No explicit technical log details found."))
@@ -399,34 +400,27 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.lbl_issuer.config(text=f"Reporting Agency: {alert.get('issuer', 'FOSSWARN Node Network')} [{alert.get('language', 'en')}]")
 
     def _schedule_next_rotation(self, delay_ms):
-        if self.rotation_timer_id:
-            self.after_cancel(self.rotation_timer_id)
+        if self.rotation_timer_id: self.after_cancel(self.rotation_timer_id)
         self.rotation_timer_id = self.after(delay_ms, self._rotate_alert)
 
     def _rotate_alert(self):
-        if not self.winfo_exists():
-            return
+        if not self.winfo_exists(): return
         self.current_idx = (self.current_idx + 1) % len(self.alerts)
         self.display_current_alert()
         self._schedule_next_rotation(self.base_rotation_ms)
 
     def _navigate_alert(self, step):
-        if not self.alerts:
-            return
+        if not self.alerts: return
         self.current_idx = (self.current_idx + step) % len(self.alerts)
         self.display_current_alert()
-        
         extended_delay = self.base_rotation_ms + 8000
         self._schedule_next_rotation(extended_delay)
 
     def schedule_auto_close(self, timeout_sec):
-        if self.auto_close_job:
-            self.after_cancel(self.auto_close_job)
+        if self.auto_close_job: self.after_cancel(self.auto_close_job)
         self.auto_close_job = self.after(timeout_sec * 1000, self.destroy)
-
 
 def trigger_visual_alert(template, alerts_list, flip_interval, audio_worker_callback=None):
     app = ResizableScrollableAlertWindow(theme_name=template, alerts_list=alerts_list, rotation_sec=flip_interval)
-    if audio_worker_callback:
-        audio_worker_callback(app)
+    if audio_worker_callback: audio_worker_callback(app)
     app.mainloop()
