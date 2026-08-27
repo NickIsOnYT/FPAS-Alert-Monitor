@@ -94,6 +94,18 @@ def translate_to_english(text, from_code):
         print(f"[-] Translation to English failed for '{from_code}': {e}")
     return text
 
+def translate_alert_text(alert):
+    if not CONFIG.get("TRANSLATE_ALERT_TEXT", True):
+        return alert
+    raw_lang = alert.get("language", "en").split("-")[0].lower()
+    if raw_lang == "en":
+        return alert
+    fields = ["event", "description", "instruction", "location", "headline"]
+    for f in fields:
+        if alert.get(f):
+            alert[f] = translate_to_english(alert[f], raw_lang)
+    return alert
+
 def check_audio_file():
     if CONFIG["PLAY_ALERT_TONE"]:
         if not os.path.exists(CONFIG["ALERT_TONE_PATH"]):
@@ -389,6 +401,7 @@ def check_for_alerts(bbox, seen_alerts):
                 "polygon": [[50.5, 30.3], [50.5, 30.8], [50.3, 30.8], [50.3, 30.3], [50.5, 30.3]]
             }
         ]
+        parsed_new_alerts = [translate_alert_text(a) for a in parsed_new_alerts]
     else:
         print(f"[*] Checking FOSS Public Alert Server for updates... ({datetime.now().strftime('%H:%M:%S')})")
         
@@ -417,6 +430,7 @@ def check_for_alerts(bbox, seen_alerts):
                     seen_alerts[result["identifier"]] = result["end_time"]
                     parsed_new_alerts.append(result)
         print("")
+        parsed_new_alerts = [translate_alert_text(a) for a in parsed_new_alerts]
 
     if parsed_new_alerts:
         print(f"[!] Successfully processed {len(parsed_new_alerts)} active feeds.")

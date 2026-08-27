@@ -28,7 +28,8 @@ DEFAULT_SETTINGS = {
     "AUTO_CLOSE_SEC": 0,
     "TEST_MODE": False,
     "TEST_START_DELAY_SEC": 3,
-    "TRANSLATE_ALL_TO_EN": True
+    "TRANSLATE_ALL_TO_EN": True,
+    "TRANSLATE_ALERT_TEXT": True
 }
 
 def load_settings():
@@ -143,15 +144,18 @@ class SettingsMenuWindow(tk.Tk):
         
         self.var_translate_all = tk.BooleanVar(value=self.settings.get("TRANSLATE_ALL_TO_EN", True))
         ttk.Checkbutton(audio_frame, text="Translate All Alerts to English for TTS", variable=self.var_translate_all).grid(row=1, column=0, columnspan=2, sticky=tk.W, padx=5, pady=2)
+
+        self.var_translate_text = tk.BooleanVar(value=self.settings.get("TRANSLATE_ALERT_TEXT", True))
+        ttk.Checkbutton(audio_frame, text="Translate Alert Text to English", variable=self.var_translate_text).grid(row=1, column=2, columnspan=2, sticky=tk.W, padx=5, pady=2)
         
-        ttk.Label(audio_frame, text="Siren Path:").grid(row=2, column=0, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Siren Path:").grid(row=3, column=0, sticky=tk.W, padx=5, pady=4)
         self.ent_tone_path = ttk.Entry(audio_frame, width=16)
         self.ent_tone_path.insert(0, self.settings["ALERT_TONE_PATH"])
-        self.ent_tone_path.grid(row=2, column=1, padx=5, pady=4)
+        self.ent_tone_path.grid(row=3, column=1, padx=5, pady=4)
         
-        ttk.Label(audio_frame, text="Default Voice:").grid(row=2, column=2, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Default Voice:").grid(row=3, column=2, sticky=tk.W, padx=5, pady=4)
         self.combo_voice = ttk.Combobox(audio_frame, values=["en (English)", "ja (Japanese)", "uk (Ukrainian)", "es (Spanish)", "de (German)", "fr (French)"], width=16, state="readonly")
-        self.combo_voice.grid(row=2, column=3, padx=5, pady=4)
+        self.combo_voice.grid(row=3, column=3, padx=5, pady=4)
         
         saved_lang = self.settings.get("DEFAULT_ESPEAK_LANG", "en")
         matched = False
@@ -162,28 +166,28 @@ class SettingsMenuWindow(tk.Tk):
                 break
         if not matched: self.combo_voice.current(0)
         
-        ttk.Label(audio_frame, text="Voice Variant:").grid(row=3, column=0, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Voice Variant:").grid(row=4, column=0, sticky=tk.W, padx=5, pady=4)
         self.combo_variant = ttk.Combobox(audio_frame, values=["+m1 (Male 1)", "+m3 (Male 3)", "+m7 (Male 7)", "+f1 (Female 1)", "+f2 (Female 2)"], width=16, state="readonly")
         self.combo_variant.set(self.settings.get("TTS_VARIANT", "+m3"))
-        self.combo_variant.grid(row=3, column=1, padx=5, pady=4)
+        self.combo_variant.grid(row=4, column=1, padx=5, pady=4)
 
-        ttk.Label(audio_frame, text="Engine Pitch (1-99):").grid(row=3, column=2, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Engine Pitch (1-99):").grid(row=4, column=2, sticky=tk.W, padx=5, pady=4)
         self.ent_pitch = ttk.Entry(audio_frame, width=10)
         self.ent_pitch.insert(0, str(self.settings.get("TTS_PITCH", 50)))
-        self.ent_pitch.grid(row=3, column=3, padx=5, pady=4)
+        self.ent_pitch.grid(row=4, column=3, padx=5, pady=4)
 
-        ttk.Label(audio_frame, text="Speech Rate:").grid(row=4, column=0, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Speech Rate:").grid(row=5, column=0, sticky=tk.W, padx=5, pady=4)
         self.ent_rate = ttk.Entry(audio_frame, width=10)
         self.ent_rate.insert(0, str(self.settings["TTS_RATE"]))
-        self.ent_rate.grid(row=4, column=1, padx=5, pady=4)
+        self.ent_rate.grid(row=5, column=1, padx=5, pady=4)
 
-        ttk.Label(audio_frame, text="Volume Multiplier:").grid(row=4, column=2, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Volume Multiplier:").grid(row=5, column=2, sticky=tk.W, padx=5, pady=4)
         self.ent_vol = ttk.Entry(audio_frame, width=10)
         self.ent_vol.insert(0, str(self.settings["TTS_VOLUME"]))
-        self.ent_vol.grid(row=4, column=3, padx=5, pady=4)
+        self.ent_vol.grid(row=5, column=3, padx=5, pady=4)
 
         btn_test_audio = ttk.Button(audio_frame, text="🔊 Test Audio Tuning", command=self._preview_voice_configuration)
-        btn_test_audio.grid(row=5, column=0, columnspan=4, sticky="ew", padx=5, pady=(8, 2))
+        btn_test_audio.grid(row=6, column=0, columnspan=4, sticky="ew", padx=5, pady=(8, 2))
         
         debug_frame = ttk.Frame(main_frame, padding="5")
         debug_frame.pack(fill=tk.X, pady=4)
@@ -250,6 +254,7 @@ class SettingsMenuWindow(tk.Tk):
             self.settings["PLAY_ALERT_TONE"] = self.var_tone.get()
             self.settings["ENABLE_TTS"] = self.var_tts.get()
             self.settings["TRANSLATE_ALL_TO_EN"] = self.var_translate_all.get()
+            self.settings["TRANSLATE_ALERT_TEXT"] = self.var_translate_text.get()
             self.settings["ALERT_TONE_PATH"] = self.ent_tone_path.get()
             self.settings["TEST_MODE"] = self.var_test.get()
             
@@ -369,7 +374,7 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.lbl_desc = tk.Label(self.scroll_content_frame, text="", font=(self.font_family, 12), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT, anchor="w")
         self.lbl_desc.pack(fill=tk.X, anchor="w", pady=(0, 10))
         
-        self.lbl_inst_title = tk.Label(self.scroll_content_frame, text="TACTICAL SAFETY INSTRUCTIONS:", font=(self.font_family, 11, "bold"), fg=self.colors["header"], bg=self.colors["bg"])
+        self.lbl_inst_title = tk.Label(self.scroll_content_frame, text="INSTRUCTIONS:", font=(self.font_family, 11, "bold"), fg=self.colors["header"], bg=self.colors["bg"])
         self.lbl_inst_title.pack(anchor="w", pady=(5, 0))
         
         self.lbl_inst = tk.Label(self.scroll_content_frame, text="", font=(self.font_family, 12, "bold"), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT, anchor="w")
@@ -537,7 +542,10 @@ function addAlert(jsonStr) {{
     var sev = (a.severity || 'unknown').toLowerCase();
     var colors = {{ extreme: '#dc3545', severe: '#fd7e14', moderate: '#ffc107', minor: '#0d6efd', unknown: '#6c757d' }};
     var color = colors[sev] || '#6c757d';
-    L.polygon(a.polygon, {{ color: color, weight: 3, fill: true, fillColor: color, fillOpacity: 0.3 }}).addTo(map).bindTooltip(a.event || 'Alert');
+    L.polygon(a.polygon, {{ color: color, weight: 3, fill: true, fillColor: color, fillOpacity: 0.3 }})
+      .addTo(map)
+      .bindTooltip(a.event || 'Alert')
+      .on('click', function() {{ showClassicAlert(jsonStr); }});
     map.fitBounds(a.polygon, {{ padding: [40, 40], maxZoom: 10 }});
   }}
   filterAlerts();
@@ -634,7 +642,8 @@ renderList(ALERTS);
                 alert.get("event", "Alert Details"),
                 html=html,
                 width=800, height=650,
-                min_size=(600, 450)
+                min_size=(600, 450),
+                background_color="#000000"
             )
 
     api = AlertAPI()
@@ -643,7 +652,8 @@ renderList(ALERTS);
         html=page_html,
         width=1400, height=850,
         min_size=(900, 600),
-        js_api=api
+        js_api=api,
+        background_color="#000000"
     )
     return window
 
@@ -701,8 +711,15 @@ body {{ background: #000000; color: #ffffff; font-family: 'Courier New', monospa
 <div class="content">
   <div class="severity-badge">{alert.get('severity', 'Unknown').upper()}</div>
   <div style="font-size:22px;font-weight:bold;margin-bottom:6px">{alert.get('event', 'Unknown Alert')}</div>
-  <div style="font-size:13px;color:#aaaaaa;margin-bottom:14px">{alert.get('location', 'Unknown Location')}</div>
+  <div style="font-size:13px;color:#aaaaaa;margin-bottom:10px">{alert.get('location', 'Unknown Location')}</div>
 
+  <div class="section-title">Details &amp; Summary</div>
+  <div class="desc-block">{alert.get('description', 'No description provided.')}</div>
+
+  <div class="section-title">Instructions</div>
+  <div class="inst-block">{alert.get('instruction', 'No specific instructions provided.')}</div>
+
+  <hr class="divider">
   <div class="row">
     <div class="col"><div class="label">Reporting Agency</div><div class="value">{alert.get('sender_name') or alert.get('issuer', 'Unknown')}</div></div>
     <div class="col"><div class="label">Category</div><div class="value">{alert.get('category', 'N/A')}</div></div>
@@ -716,13 +733,6 @@ body {{ background: #000000; color: #ffffff; font-family: 'Courier New', monospa
     <div class="col"><div class="label">End Time</div><div class="value">{fmt(alert.get('end_time'))}</div></div>
   </div>
   {f'<div class="label" style="margin-top:8px">Headline</div><div class="value" style="margin-bottom:10px">{alert["headline"]}</div>' if alert.get('headline') else ''}
-
-  <hr class="divider">
-  <div class="section-title">Details &amp; Summary</div>
-  <div class="desc-block">{alert.get('description', 'No description provided.')}</div>
-
-  <div class="section-title">Tactical Safety Instructions</div>
-  <div class="inst-block">{alert.get('instruction', 'No specific instructions provided.')}</div>
 
   <hr class="divider">
   <div class="section-title">Links &amp; References</div>

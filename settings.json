@@ -19,5 +19,6 @@
     "DEFAULT_ESPEAK_LANG": "en",
     "TTS_VARIANT": "+m3",
     "TTS_PITCH": 30,
-    "TRANSLATE_ALL_TO_EN": true
+    "TRANSLATE_ALL_TO_EN": true,
+    "TRANSLATE_ALERT_TEXT": true
 }
