@@ -7,7 +7,7 @@ import threading
 import subprocess
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED
 from geopy.distance import distance
 
 # 100% Offline Machine Translation Engines
@@ -27,6 +27,9 @@ ui_ready_event = threading.Event()
 active_ui_window = None
 map_window = None
 window_loaded = threading.Event()
+_cached_alerts_emitted = False
+cache_lock = threading.Lock()
+stop_event = threading.Event()
 
 # Thread-safe translation handle
 offline_translator = None
@@ -281,8 +284,15 @@ def load_seen_alerts():
 
 def save_seen_alerts(seen_dict):
     try:
-        with open(SEEN_ALERTS_FILE, 'w') as f:
-            json.dump(seen_dict, f, indent=4)
+        # Snapshot under lock so serialization never races with worker mutations
+        with cache_lock:
+            snapshot = dict(seen_dict)
+        # Atomic write: write to a temp file then rename, so an interrupted write
+        # (Ctrl+C / crash mid-dump) never corrupts the cache file.
+        tmp = SEEN_ALERTS_FILE + ".tmp"
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(snapshot, f, indent=None)
+        os.replace(tmp, SEEN_ALERTS_FILE)
     except Exception as e:
         print(f"[-] Error saving tracking file: {e}")
 
@@ -297,7 +307,13 @@ def parse_iso_timestamp(timestamp_str):
 def prune_expired_alerts(seen_dict):
     if not seen_dict: return seen_dict
     now = datetime.now(timezone.utc)
-    expired_keys = [k for k, v in seen_dict.items() if parse_iso_timestamp(v) and parse_iso_timestamp(v) < now]
+    expired_keys = []
+    for k, v in seen_dict.items():
+        # v may be a full alert dict or a bare end_time string (legacy)
+        end_time = v.get("end_time") if isinstance(v, dict) else v
+        ts = parse_iso_timestamp(end_time)
+        if ts and ts < now:
+            expired_keys.append(k)
     if expired_keys:
         for k in expired_keys: del seen_dict[k]
         save_seen_alerts(seen_dict)
@@ -320,40 +336,44 @@ def parse_polygon_string(polygon_str):
                 continue
     return coords
 
-def fetch_single_alert_details(alert_id, seen_alerts, counter_lock, status_dict):
+def fetch_single_alert_details(alert_id, seen_alerts, counter_lock, status_dict, session=None):
     if not isinstance(alert_id, str) or alert_id in seen_alerts:
         return None
     try:
-        detail_resp = requests.get(f"{API_BASE_URL}/alert/{alert_id}", timeout=7)
+        http = session if session is not None else requests
+        detail_resp = http.get(f"{API_BASE_URL}/alert/{alert_id}", timeout=(5, 10))
         if detail_resp.status_code == 200:
             root = ET.fromstring(detail_resp.content)
-            
-            # Safely increment downloaded count and log current progress across threads
-            with counter_lock:
+            alert = _build_alert_dict(alert_id, root)
+            # Cache immediately so it won't be re-downloaded on the next load
+            with cache_lock:
+                seen_alerts[alert_id] = alert
                 status_dict["downloaded"] += 1
                 print(f"\r[*] Pulling active threat definitions: [{status_dict['downloaded']}/{status_dict['total']}] entries processed...", end="", flush=True)
-
-            return {
-                "identifier": str(alert_id),
-                "issuer": find_xml_text(root, "sender", "Unknown Authority"),
-                "event": find_xml_text(root, "event", "Unknown Alert"),
-                "severity": find_xml_text(root, "severity", "Unknown"),
-                "language": find_xml_text(root, "language", "ja-JP"),
-                "description": find_xml_text(root, "description", "No description provided."),
-                "instruction": find_xml_text(root, "instruction", "No specific instructions provided."),
-                "start_time": find_xml_text(root, "effective", "Immediate Activation"),
-                "end_time": find_xml_text(root, "expires", "Until Further Notice"),
-                "location": find_xml_text(root, "areaDesc", "Unknown Location"),
-                "urgency": find_xml_text(root, "urgency", "Unknown"),
-                "certainty": find_xml_text(root, "certainty", "Unknown"),
-                "category": find_xml_text(root, "category", "Unknown"),
-                "headline": find_xml_text(root, "headline", ""),
-                "web": find_xml_text(root, "web", ""),
-                "sender_name": find_xml_text(root, "senderName", ""),
-                "polygon": parse_polygon_string(find_xml_text(root, "polygon", ""))
-            }
+            return alert
     except Exception: pass
     return None
+
+def _build_alert_dict(alert_id, root):
+    return {
+        "identifier": str(alert_id),
+        "issuer": find_xml_text(root, "sender", "Unknown Authority"),
+        "event": find_xml_text(root, "event", "Unknown Alert"),
+        "severity": find_xml_text(root, "severity", "Unknown"),
+        "language": find_xml_text(root, "language", "ja-JP"),
+        "description": find_xml_text(root, "description", "No description provided."),
+        "instruction": find_xml_text(root, "instruction", "No specific instructions provided."),
+        "start_time": find_xml_text(root, "effective", "Immediate Activation"),
+        "end_time": find_xml_text(root, "expires", "Until Further Notice"),
+        "location": find_xml_text(root, "areaDesc", "Unknown Location"),
+        "urgency": find_xml_text(root, "urgency", "Unknown"),
+        "certainty": find_xml_text(root, "certainty", "Unknown"),
+        "category": find_xml_text(root, "category", "Unknown"),
+        "headline": find_xml_text(root, "headline", ""),
+        "web": find_xml_text(root, "web", ""),
+        "sender_name": find_xml_text(root, "senderName", ""),
+        "polygon": parse_polygon_string(find_xml_text(root, "polygon", ""))
+    }
 
 def check_for_alerts(bbox, seen_alerts):
     global active_ui_window, map_window
@@ -405,7 +425,10 @@ def check_for_alerts(bbox, seen_alerts):
     else:
         print(f"[*] Checking FOSS Public Alert Server for updates... ({datetime.now().strftime('%H:%M:%S')})")
         
-        params = {"min_lat": bbox["min_lat"], "max_lat": bbox["max_lat"], "min_lon": bbox["min_lon"], "max_lon": bbox["max_lon"]}
+        if CONFIG.get("GLOBAL_ALERTS", False):
+            params = {"min_lat": -90.0, "max_lat": 90.0, "min_lon": -180.0, "max_lon": 180.0}
+        else:
+            params = {"min_lat": bbox["min_lat"], "max_lat": bbox["max_lat"], "min_lon": bbox["min_lon"], "max_lon": bbox["max_lon"]}
         try:
             response = requests.get(f"{API_BASE_URL}/alert/area", params=params, timeout=12)
             if response.status_code != 200: return
@@ -413,30 +436,79 @@ def check_for_alerts(bbox, seen_alerts):
         except Exception: return
 
         if not isinstance(alert_ids, list): return
+
+        # Include already-cached (non-expired) alerts from the previous run so they
+        # display immediately without re-downloading. Only emit them once.
+        global _cached_alerts_emitted
+        if not _cached_alerts_emitted:
+            _cached_alerts_emitted = True
+            parsed_new_alerts = [
+                seen_alerts[aid] for aid in alert_ids
+                if isinstance(aid, str) and isinstance(seen_alerts.get(aid), dict)
+            ]
+        else:
+            parsed_new_alerts = []
+
         unseen_ids = [aid for aid in alert_ids if isinstance(aid, str) and aid not in seen_alerts]
         total_unseen = len(unseen_ids)
 
-        if total_unseen == 0: return
+        if total_unseen > 0:
+            counter_lock = threading.Lock()
+            status_dict = {"downloaded": 0, "total": total_unseen}
 
-        parsed_new_alerts = []
-        counter_lock = threading.Lock()
-        status_dict = {"downloaded": 0, "total": total_unseen}
+            def _update_map_status(text):
+                global map_window
+                if map_window:
+                    try:
+                        safe = text.replace("'", "\\'")
+                        map_window.evaluate_js(f"setStatus('{safe}')")
+                    except Exception:
+                        pass
 
-        with ThreadPoolExecutor(max_workers=min(16, total_unseen)) as executor:
-            future_to_id = {executor.submit(fetch_single_alert_details, aid, seen_alerts, counter_lock, status_dict): aid for aid in unseen_ids}
-            for future in as_completed(future_to_id):
-                result = future.result()
-                if result:
-                    seen_alerts[result["identifier"]] = result["end_time"]
-                    parsed_new_alerts.append(result)
-        print("")
-        parsed_new_alerts = [translate_alert_text(a) for a in parsed_new_alerts]
+            _update_map_status(f"Fetching {total_unseen} alerts...")
+
+            # Use a reusable session for connection pooling (much faster for many requests)
+            thread_local = threading.local()
+
+            def _get_session():
+                if not hasattr(thread_local, "session"):
+                    thread_local.session = requests.Session()
+                return thread_local.session
+
+            max_workers = 32
+            done_count = 0
+            with ThreadPoolExecutor(max_workers=min(max_workers, total_unseen)) as executor:
+                def _fetch(aid):
+                    return fetch_single_alert_details(aid, seen_alerts, counter_lock, status_dict, _get_session())
+                futures = [executor.submit(_fetch, aid) for aid in unseen_ids]
+                pending = set(futures)
+                # Wait in bounded windows so a single stuck socket never blocks the whole batch.
+                # Allow ample time per worker to avoid aborting a large batch prematurely.
+                hard_deadline = time.time() + max(600, total_unseen / max_workers * 15)
+                while pending and time.time() < hard_deadline and not stop_event.is_set():
+                    done, pending = wait(pending, timeout=2.0, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        done_count += 1
+                        if done_count % 500 == 0:
+                            _update_map_status(f"Processed {done_count}/{total_unseen} alerts...")
+                            if not CONFIG["TEST_MODE"]:
+                                save_seen_alerts(seen_alerts)
+                        result = future.result()
+                        if result:
+                            parsed_new_alerts.append(result)
+                if pending:
+                    print(f"\n[*] Batch interrupted/exhausted, {len(pending)} alerts skipped (will retry next refresh).")
+                    _update_map_status(f"Done. {len(parsed_new_alerts)} new alerts ({len(pending)} skipped).")
+                    # Do not block on in-flight sockets when stopping: abandon the executor
+                    # so Ctrl+C / deadline shutdown returns immediately.
+                    executor.shutdown(wait=False, cancel_futures=True)
+            print("")
+            seen_alerts = prune_expired_alerts(seen_alerts)
+            save_seen_alerts(seen_alerts)
+            parsed_new_alerts = [translate_alert_text(a) for a in parsed_new_alerts]
 
     if parsed_new_alerts:
         print(f"[!] Successfully processed {len(parsed_new_alerts)} active feeds.")
-        
-        if not CONFIG["TEST_MODE"]: 
-            save_seen_alerts(seen_alerts)
         
         if CONFIG.get("UI_MODE", "classic") == "map":
             audio_thread = threading.Thread(target=audio_alert_worker, args=(parsed_new_alerts,), daemon=True)
@@ -444,17 +516,22 @@ def check_for_alerts(bbox, seen_alerts):
 
             window_loaded.wait(timeout=15)
             if map_window:
-                for alert in parsed_new_alerts:
-                    alert_json = json.dumps(alert, default=str).replace("\\", "\\\\").replace("'", "\\'")
+                # Batch-add alerts in chunks so we don't re-render per-alert (O(n^2))
+                # and don't send one enormous JSON string in a single evaluate_js call.
+                chunk = 500
+                for i in range(0, len(parsed_new_alerts), chunk):
+                    batch = parsed_new_alerts[i:i + chunk]
+                    alerts_json = json.dumps(batch, default=str).replace("\\", "\\\\").replace("'", "\\'")
                     try:
-                        map_window.evaluate_js(f"addAlert('{alert_json}')")
+                        map_window.evaluate_js(f"addAlerts('{alerts_json}')")
                     except Exception:
                         pass
-                first_alert_json = json.dumps(parsed_new_alerts[0], default=str).replace("\\", "\\\\").replace("'", "\\'")
-                try:
-                    map_window.evaluate_js(f"showClassicAlert('{first_alert_json}')")
-                except Exception:
-                    pass
+                if parsed_new_alerts:
+                    first_alert_json = json.dumps(parsed_new_alerts[0], default=str).replace("\\", "\\\\").replace("'", "\\'")
+                    try:
+                        map_window.evaluate_js(f"showClassicAlert('{first_alert_json}')")
+                    except Exception:
+                        pass
         else:
             ui_ready_event.clear()
             active_ui_window = None
@@ -467,9 +544,37 @@ def check_for_alerts(bbox, seen_alerts):
 def main():
     global CONFIG, map_window
     print("=== FOSS Public Alert Server Monitor ===")
+
+    def _on_sigint(signum, frame):
+        print("\n[!] Interrupt received, shutting down...")
+        stop_event.set()
+        try:
+            for w in webview.windows:
+                try:
+                    w.destroy()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    try:
+        import signal as _signal
+        _signal.signal(_signal.SIGINT, _on_sigint)
+    except Exception:
+        pass
+
     menu = SettingsMenuWindow()
     menu.mainloop()
     if not menu.confirmed_start: return
+    # Free the Tk settings UI and its Variable widgets on the main thread while Tk is
+    # still valid, so they don't get garbage-collected later from a wrong thread.
+    try:
+        menu.destroy()
+        del menu
+        import gc
+        gc.collect()
+    except Exception:
+        pass
     CONFIG = load_settings()
     check_audio_file()
     
@@ -484,23 +589,28 @@ def main():
             time.sleep(1.0)
             window_loaded.set()
             try:
-                while map_window:
+                while map_window and not stop_event.is_set():
                     check_for_alerts(bbox, seen_alerts)
                     if CONFIG["TEST_MODE"]: break
                     time.sleep(CONFIG["CHECK_INTERVAL_SEC"])
             except KeyboardInterrupt:
                 pass
+            finally:
+                if not CONFIG["TEST_MODE"]:
+                    save_seen_alerts(seen_alerts)
         _t = threading.Thread(target=_poll_loop, daemon=True)
         _t.start()
         webview.start()
     else:
         try:
-            while True:
+            while not stop_event.is_set():
                 check_for_alerts(bbox, seen_alerts)
                 if CONFIG["TEST_MODE"]: break
                 time.sleep(CONFIG["CHECK_INTERVAL_SEC"])
         except KeyboardInterrupt:
-            print("\n[*] Stopped by user command.")
+            pass
+        if stop_event.is_set() and not CONFIG["TEST_MODE"]:
+            save_seen_alerts(seen_alerts)
 
 if __name__ == "__main__":
     main()

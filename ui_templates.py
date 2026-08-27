@@ -29,7 +29,8 @@ DEFAULT_SETTINGS = {
     "TEST_MODE": False,
     "TEST_START_DELAY_SEC": 3,
     "TRANSLATE_ALL_TO_EN": True,
-    "TRANSLATE_ALERT_TEXT": True
+    "TRANSLATE_ALERT_TEXT": True,
+    "GLOBAL_ALERTS": False
 }
 
 def load_settings():
@@ -109,6 +110,9 @@ class SettingsMenuWindow(tk.Tk):
         self.ent_interval = ttk.Entry(range_frame, width=10)
         self.ent_interval.insert(0, str(self.settings["CHECK_INTERVAL_SEC"]))
         self.ent_interval.grid(row=0, column=3, padx=5, pady=4)
+
+        self.var_global = tk.BooleanVar(value=self.settings.get("GLOBAL_ALERTS", False))
+        ttk.Checkbutton(range_frame, text="Global Mode (Ignore Location & Radius, Show All Alerts)", variable=self.var_global).grid(row=1, column=0, columnspan=4, sticky=tk.W, padx=5, pady=4)
         
         ui_frame = ttk.LabelFrame(main_frame, text=" Interface Presentation Options ", padding="10")
         ui_frame.pack(fill=tk.X, pady=4)
@@ -255,6 +259,7 @@ class SettingsMenuWindow(tk.Tk):
             self.settings["ENABLE_TTS"] = self.var_tts.get()
             self.settings["TRANSLATE_ALL_TO_EN"] = self.var_translate_all.get()
             self.settings["TRANSLATE_ALERT_TEXT"] = self.var_translate_text.get()
+            self.settings["GLOBAL_ALERTS"] = self.var_global.get()
             self.settings["ALERT_TONE_PATH"] = self.ent_tone_path.get()
             self.settings["TEST_MODE"] = self.var_test.get()
             
@@ -534,21 +539,36 @@ L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
   maxZoom: 18
 }}).addTo(map);
 
+function setStatus(text) {{
+  var ct = document.getElementById('alert-count');
+  ct.textContent = text;
+}}
+
 function addAlert(jsonStr) {{
-  var a = JSON.parse(jsonStr);
-  if (ALERTS.find(function(x) {{ return x.identifier === a.identifier; }})) return;
-  ALERTS.push(a);
-  if (a.polygon && a.polygon.length > 0) {{
-    var sev = (a.severity || 'unknown').toLowerCase();
-    var colors = {{ extreme: '#dc3545', severe: '#fd7e14', moderate: '#ffc107', minor: '#0d6efd', unknown: '#6c757d' }};
-    var color = colors[sev] || '#6c757d';
-    L.polygon(a.polygon, {{ color: color, weight: 3, fill: true, fillColor: color, fillOpacity: 0.3 }})
-      .addTo(map)
-      .bindTooltip(a.event || 'Alert')
-      .on('click', function() {{ showClassicAlert(jsonStr); }});
-    map.fitBounds(a.polygon, {{ padding: [40, 40], maxZoom: 10 }});
+  addAlerts('[' + jsonStr + ']');
+}}
+
+function addAlerts(jsonArrStr) {{
+  var arr = JSON.parse(jsonArrStr);
+  var added = 0;
+  for (var i = 0; i < arr.length; i++) {{
+    var a = arr[i];
+    if (!a || ALERTS.find(function(x) {{ return x.identifier === a.identifier; }})) continue;
+    ALERTS.push(a);
+    added++;
+    if (a.polygon && a.polygon.length > 0) {{
+      var sev = (a.severity || 'unknown').toLowerCase();
+      var colors = {{ extreme: '#dc3545', severe: '#fd7e14', moderate: '#ffc107', minor: '#0d6efd', unknown: '#6c757d' }};
+      var color = colors[sev] || '#6c757d';
+      (function(json) {{
+        L.polygon(a.polygon, {{ color: color, weight: 3, fill: true, fillColor: color, fillOpacity: 0.3 }})
+          .addTo(map)
+          .bindTooltip(a.event || 'Alert')
+          .on('click', function() {{ showClassicAlert(json); }});
+      }})(JSON.stringify(a));
+    }}
   }}
-  filterAlerts();
+  if (added > 0) filterAlerts();
 }}
 
 function showClassicAlert(jsonStr) {{

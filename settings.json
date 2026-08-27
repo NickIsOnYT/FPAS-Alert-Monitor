@@ -7,18 +7,19 @@
     "UI_MODE": "map",
     "FLIP_INTERVAL_SEC": 12,
     "PLAY_ALERT_TONE": false,
-    "ENABLE_TTS": true,
+    "ENABLE_TTS": false,
     "ALERT_TONE_PATH": "alert_tone.wav",
     "TTS_VOICE_INDEX": 0,
     "TTS_RATE": 150,
     "TTS_VOLUME": 1.0,
     "AUTO_CLOSE_SEC": 0,
-    "TEST_MODE": true,
+    "TEST_MODE": false,
     "TEST_START_DELAY_SEC": 3,
     "TTS_ENGINE": "WinRT",
     "DEFAULT_ESPEAK_LANG": "en",
     "TTS_VARIANT": "+m3",
     "TTS_PITCH": 30,
-    "TRANSLATE_ALL_TO_EN": true,
-    "TRANSLATE_ALERT_TEXT": true
+    "TRANSLATE_ALL_TO_EN": false,
+    "TRANSLATE_ALERT_TEXT": true,
+    "GLOBAL_ALERTS": true
 }
