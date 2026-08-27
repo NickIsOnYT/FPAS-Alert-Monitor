@@ -2,3 +2,4 @@ requests>=2.31.0
 geopy>=2.4.1
 pyttsx3>=2.90
 argostranslate>=1.9.6
+pywebview>=5.0

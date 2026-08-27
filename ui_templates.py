@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 from tkinter import messagebox
 import subprocess
+import webview
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_FILE = os.path.join(SCRIPT_DIR, "settings.json")
@@ -14,6 +15,7 @@ DEFAULT_SETTINGS = {
     "MONITOR_RADIUS_KM": 50.0,
     "CHECK_INTERVAL_SEC": 60,
     "UI_TEMPLATE": "US EAS",
+    "UI_MODE": "classic",
     "FLIP_INTERVAL_SEC": 7,
     "PLAY_ALERT_TONE": True,
     "ENABLE_TTS": True,
@@ -25,7 +27,8 @@ DEFAULT_SETTINGS = {
     "TTS_VOLUME": 1.0,
     "AUTO_CLOSE_SEC": 0,
     "TEST_MODE": False,
-    "TEST_START_DELAY_SEC": 3
+    "TEST_START_DELAY_SEC": 3,
+    "TRANSLATE_ALL_TO_EN": True
 }
 
 def load_settings():
@@ -114,15 +117,20 @@ class SettingsMenuWindow(tk.Tk):
         self.combo_template.set(self.settings["UI_TEMPLATE"])
         self.combo_template.grid(row=0, column=1, padx=5, pady=4)
         
-        ttk.Label(ui_frame, text="Rotation (s):").grid(row=0, column=2, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(ui_frame, text="UI Mode:").grid(row=0, column=2, sticky=tk.W, padx=5, pady=4)
+        self.combo_uimode = ttk.Combobox(ui_frame, values=["classic", "map"], width=14, state="readonly")
+        self.combo_uimode.set(self.settings.get("UI_MODE", "classic"))
+        self.combo_uimode.grid(row=0, column=3, padx=5, pady=4)
+        
+        ttk.Label(ui_frame, text="Rotation (s):").grid(row=1, column=0, sticky=tk.W, padx=5, pady=4)
         self.ent_flip = ttk.Entry(ui_frame, width=8)
         self.ent_flip.insert(0, str(self.settings["FLIP_INTERVAL_SEC"]))
-        self.ent_flip.grid(row=0, column=3, padx=5, pady=4)
+        self.ent_flip.grid(row=1, column=1, padx=5, pady=4)
         
-        ttk.Label(ui_frame, text="Auto Close (s):").grid(row=1, column=0, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(ui_frame, text="Auto Close (s):").grid(row=1, column=2, sticky=tk.W, padx=5, pady=4)
         self.ent_close = ttk.Entry(ui_frame, width=8)
         self.ent_close.insert(0, str(self.settings["AUTO_CLOSE_SEC"]))
-        self.ent_close.grid(row=1, column=1, padx=5, pady=4)
+        self.ent_close.grid(row=1, column=3, padx=5, pady=4)
         
         audio_frame = ttk.LabelFrame(main_frame, text=" Audio Tone & Direct eSpeak NG Configuration ", padding="10")
         audio_frame.pack(fill=tk.X, pady=4)
@@ -133,14 +141,17 @@ class SettingsMenuWindow(tk.Tk):
         self.var_tts = tk.BooleanVar(value=self.settings.get("ENABLE_TTS", True))
         ttk.Checkbutton(audio_frame, text="Enable Speech Output Pipeline", variable=self.var_tts).grid(row=0, column=2, columnspan=2, sticky=tk.W, padx=5, pady=2)
         
-        ttk.Label(audio_frame, text="Siren Path:").grid(row=1, column=0, sticky=tk.W, padx=5, pady=4)
+        self.var_translate_all = tk.BooleanVar(value=self.settings.get("TRANSLATE_ALL_TO_EN", True))
+        ttk.Checkbutton(audio_frame, text="Translate All Alerts to English for TTS", variable=self.var_translate_all).grid(row=1, column=0, columnspan=2, sticky=tk.W, padx=5, pady=2)
+        
+        ttk.Label(audio_frame, text="Siren Path:").grid(row=2, column=0, sticky=tk.W, padx=5, pady=4)
         self.ent_tone_path = ttk.Entry(audio_frame, width=16)
         self.ent_tone_path.insert(0, self.settings["ALERT_TONE_PATH"])
-        self.ent_tone_path.grid(row=1, column=1, padx=5, pady=4)
+        self.ent_tone_path.grid(row=2, column=1, padx=5, pady=4)
         
-        ttk.Label(audio_frame, text="Default Voice:").grid(row=1, column=2, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Default Voice:").grid(row=2, column=2, sticky=tk.W, padx=5, pady=4)
         self.combo_voice = ttk.Combobox(audio_frame, values=["en (English)", "ja (Japanese)", "uk (Ukrainian)", "es (Spanish)", "de (German)", "fr (French)"], width=16, state="readonly")
-        self.combo_voice.grid(row=1, column=3, padx=5, pady=4)
+        self.combo_voice.grid(row=2, column=3, padx=5, pady=4)
         
         saved_lang = self.settings.get("DEFAULT_ESPEAK_LANG", "en")
         matched = False
@@ -151,28 +162,28 @@ class SettingsMenuWindow(tk.Tk):
                 break
         if not matched: self.combo_voice.current(0)
         
-        ttk.Label(audio_frame, text="Voice Variant:").grid(row=2, column=0, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Voice Variant:").grid(row=3, column=0, sticky=tk.W, padx=5, pady=4)
         self.combo_variant = ttk.Combobox(audio_frame, values=["+m1 (Male 1)", "+m3 (Male 3)", "+m7 (Male 7)", "+f1 (Female 1)", "+f2 (Female 2)"], width=16, state="readonly")
         self.combo_variant.set(self.settings.get("TTS_VARIANT", "+m3"))
-        self.combo_variant.grid(row=2, column=1, padx=5, pady=4)
+        self.combo_variant.grid(row=3, column=1, padx=5, pady=4)
 
-        ttk.Label(audio_frame, text="Engine Pitch (1-99):").grid(row=2, column=2, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Engine Pitch (1-99):").grid(row=3, column=2, sticky=tk.W, padx=5, pady=4)
         self.ent_pitch = ttk.Entry(audio_frame, width=10)
         self.ent_pitch.insert(0, str(self.settings.get("TTS_PITCH", 50)))
-        self.ent_pitch.grid(row=2, column=3, padx=5, pady=4)
+        self.ent_pitch.grid(row=3, column=3, padx=5, pady=4)
 
-        ttk.Label(audio_frame, text="Speech Rate:").grid(row=3, column=0, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Speech Rate:").grid(row=4, column=0, sticky=tk.W, padx=5, pady=4)
         self.ent_rate = ttk.Entry(audio_frame, width=10)
         self.ent_rate.insert(0, str(self.settings["TTS_RATE"]))
-        self.ent_rate.grid(row=3, column=1, padx=5, pady=4)
+        self.ent_rate.grid(row=4, column=1, padx=5, pady=4)
 
-        ttk.Label(audio_frame, text="Volume Multiplier:").grid(row=3, column=2, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Volume Multiplier:").grid(row=4, column=2, sticky=tk.W, padx=5, pady=4)
         self.ent_vol = ttk.Entry(audio_frame, width=10)
         self.ent_vol.insert(0, str(self.settings["TTS_VOLUME"]))
-        self.ent_vol.grid(row=3, column=3, padx=5, pady=4)
+        self.ent_vol.grid(row=4, column=3, padx=5, pady=4)
 
         btn_test_audio = ttk.Button(audio_frame, text="🔊 Test Audio Tuning", command=self._preview_voice_configuration)
-        btn_test_audio.grid(row=4, column=0, columnspan=4, sticky="ew", padx=5, pady=(8, 2))
+        btn_test_audio.grid(row=5, column=0, columnspan=4, sticky="ew", padx=5, pady=(8, 2))
         
         debug_frame = ttk.Frame(main_frame, padding="5")
         debug_frame.pack(fill=tk.X, pady=4)
@@ -233,10 +244,12 @@ class SettingsMenuWindow(tk.Tk):
             self.settings["MONITOR_RADIUS_KM"] = float(self.ent_radius.get())
             self.settings["CHECK_INTERVAL_SEC"] = int(self.ent_interval.get())
             self.settings["UI_TEMPLATE"] = self.combo_template.get()
+            self.settings["UI_MODE"] = self.combo_uimode.get()
             self.settings["FLIP_INTERVAL_SEC"] = int(self.ent_flip.get())
             self.settings["AUTO_CLOSE_SEC"] = int(self.ent_close.get())
             self.settings["PLAY_ALERT_TONE"] = self.var_tone.get()
             self.settings["ENABLE_TTS"] = self.var_tts.get()
+            self.settings["TRANSLATE_ALL_TO_EN"] = self.var_translate_all.get()
             self.settings["ALERT_TONE_PATH"] = self.ent_tone_path.get()
             self.settings["TEST_MODE"] = self.var_test.get()
             
@@ -360,7 +373,19 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.lbl_inst_title.pack(anchor="w", pady=(5, 0))
         
         self.lbl_inst = tk.Label(self.scroll_content_frame, text="", font=(self.font_family, 12, "bold"), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT, anchor="w")
-        self.lbl_inst.pack(fill=tk.X, anchor="w", pady=(0, 15))
+        self.lbl_inst.pack(fill=tk.X, anchor="w", pady=(0, 10))
+
+        self.lbl_meta_title = tk.Label(self.scroll_content_frame, text="ADDITIONAL DATA:", font=(self.font_family, 11, "bold"), fg=self.colors["accent"], bg=self.colors["bg"])
+        self.lbl_meta_title.pack(anchor="w", pady=(5, 0))
+
+        self.lbl_meta = tk.Label(self.scroll_content_frame, text="", font=(self.font_family, 10), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT, anchor="w")
+        self.lbl_meta.pack(fill=tk.X, anchor="w", pady=(0, 10))
+
+        self.lbl_links_title = tk.Label(self.scroll_content_frame, text="LINKS & REFERENCES:", font=(self.font_family, 11, "bold"), fg=self.colors["accent"], bg=self.colors["bg"])
+        self.lbl_links_title.pack(anchor="w", pady=(5, 0))
+
+        self.lbl_links = tk.Label(self.scroll_content_frame, text="", font=(self.font_family, 10), fg="#66ccff", bg=self.colors["bg"], justify=tk.LEFT, anchor="w", cursor="hand2")
+        self.lbl_links.pack(fill=tk.X, anchor="w", pady=(0, 15))
         
         self.footer_panel = tk.Frame(self, bg=self.colors["panel"])
         self.footer_panel.pack(fill=tk.X, side=tk.BOTTOM, padx=10, pady=10)
@@ -377,6 +402,8 @@ class ResizableScrollableAlertWindow(tk.Tk):
             self.lbl_location.configure(wraplength=wrap_width)
             self.lbl_desc.configure(wraplength=wrap_width)
             self.lbl_inst.configure(wraplength=wrap_width)
+            self.lbl_meta.configure(wraplength=wrap_width)
+            self.lbl_links.configure(wraplength=wrap_width)
 
     def _on_mousewheel(self, event):
         self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
@@ -397,7 +424,22 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.lbl_time.config(text=f"Effective: {alert.get('start_time', 'Immediate')} -> Expires: {alert.get('end_time', 'Continuous')}")
         self.lbl_desc.config(text=alert.get("description", "No explicit technical log details found."))
         self.lbl_inst.config(text=alert.get("instruction", "Observe local safety management directives."))
-        self.lbl_issuer.config(text=f"Reporting Agency: {alert.get('issuer', 'FOSSWARN Node Network')} [{alert.get('language', 'en')}]")
+        self.lbl_issuer.config(text=f"Reporting Agency: {alert.get('sender_name') or alert.get('issuer', 'FOSSWARN Node Network')} [{alert.get('language', 'en')}]")
+        
+        meta_parts = []
+        if alert.get("urgency"): meta_parts.append(f"Urgency: {alert['urgency']}")
+        if alert.get("certainty"): meta_parts.append(f"Certainty: {alert['certainty']}")
+        if alert.get("category"): meta_parts.append(f"Category: {alert['category']}")
+        if alert.get("headline"): meta_parts.append(f"Headline: {alert['headline']}")
+        if alert.get("web"): meta_parts.append(f"Web: {alert['web']}")
+        self.lbl_meta.config(text=" | ".join(meta_parts) if meta_parts else "No additional metadata available.")
+
+        cap_link = f"https://alerts.kde.org/alert/{alert.get('identifier', '')}"
+        link_parts = []
+        if alert.get("web"):
+            link_parts.append(alert['web'])
+        link_parts.append(cap_link)
+        self.lbl_links.config(text=" | ".join(link_parts))
 
     def _schedule_next_rotation(self, delay_ms):
         if self.rotation_timer_id: self.after_cancel(self.rotation_timer_id)
@@ -424,3 +466,268 @@ def trigger_visual_alert(template, alerts_list, flip_interval, audio_worker_call
     app = ResizableScrollableAlertWindow(theme_name=template, alerts_list=alerts_list, rotation_sec=flip_interval)
     if audio_worker_callback: audio_worker_callback(app)
     app.mainloop()
+
+def trigger_map_visual_alert(alerts_list, home_lat, home_lon):
+    page_html = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+* {{ margin: 0; padding: 0; box-sizing: border-box; }}
+body {{ display: flex; flex-direction: row-reverse; height: 100vh; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; overflow: hidden; background: #0a0a1a; }}
+#sidebar {{ width: 380px; min-width: 380px; background: #1a1a2e; color: #e0e0e0; display: flex; flex-direction: column; border-left: 2px solid #16213e; z-index: 1000; }}
+#sidebar-header {{ padding: 16px; background: #16213e; border-bottom: 1px solid #0f3460; }}
+#sidebar-header h2 {{ font-size: 15px; color: #e94560; margin-bottom: 12px; font-weight: 700; letter-spacing: 0.5px; }}
+#search-container {{ display: flex; gap: 8px; }}
+#search {{ flex: 1; padding: 9px 12px; border: 1px solid #0f3460; border-radius: 6px; background: #0f3460; color: #e0e0e0; font-size: 13px; outline: none; }}
+#search:focus {{ border-color: #e94560; }}
+#filter {{ padding: 9px 8px; border: 1px solid #0f3460; border-radius: 6px; background: #0f3460; color: #e0e0e0; font-size: 12px; outline: none; cursor: pointer; }}
+#alert-count {{ padding: 8px 16px; font-size: 12px; color: #888; background: #16213e; border-bottom: 1px solid #0f3460; }}
+#alert-list {{ flex: 1; overflow-y: auto; }}
+#alert-list::-webkit-scrollbar {{ width: 6px; }}
+#alert-list::-webkit-scrollbar-track {{ background: #1a1a2e; }}
+#alert-list::-webkit-scrollbar-thumb {{ background: #0f3460; border-radius: 3px; }}
+.alert-item {{ padding: 12px 16px; border-bottom: 1px solid #16213e; cursor: pointer; transition: background 0.15s; }}
+.alert-item:hover {{ background: #16213e; }}
+.alert-item.selected {{ background: #0f3460; border-left: 3px solid #e94560; }}
+.alert-item-header {{ display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }}
+.alert-item-name {{ font-weight: 600; font-size: 13px; flex: 1; }}
+.severity-badge {{ padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: 700; text-transform: uppercase; white-space: nowrap; }}
+.alert-item-location {{ font-size: 11px; color: #999; margin-bottom: 2px; }}
+.alert-item-time {{ font-size: 10px; color: #666; }}
+#map {{ flex: 1; }}
+.no-alerts {{ padding: 40px 16px; text-align: center; color: #666; font-size: 13px; }}
+</style>
+</head>
+<body>
+<div id="sidebar">
+  <div id="sidebar-header">
+    <h2>ALERT MONITOR</h2>
+    <div id="search-container">
+      <input type="text" id="search" placeholder="Search alerts..." oninput="filterAlerts()">
+      <select id="filter" onchange="filterAlerts()">
+        <option value="name">Name</option>
+        <option value="severity">Severity</option>
+        <option value="location">Location</option>
+        <option value="issuer">Issuer</option>
+        <option value="all">All Fields</option>
+      </select>
+    </div>
+  </div>
+  <div id="alert-count"></div>
+  <div id="alert-list"></div>
+</div>
+<div id="map"></div>
+<script>
+var ALERTS = [];
+var selectedId = null;
+var map = L.map('map').setView([{home_lat}, {home_lon}], 7);
+L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
+  attribution: '&copy; OpenStreetMap contributors',
+  maxZoom: 18
+}}).addTo(map);
+
+function addAlert(jsonStr) {{
+  var a = JSON.parse(jsonStr);
+  if (ALERTS.find(function(x) {{ return x.identifier === a.identifier; }})) return;
+  ALERTS.push(a);
+  if (a.polygon && a.polygon.length > 0) {{
+    var sev = (a.severity || 'unknown').toLowerCase();
+    var colors = {{ extreme: '#dc3545', severe: '#fd7e14', moderate: '#ffc107', minor: '#0d6efd', unknown: '#6c757d' }};
+    var color = colors[sev] || '#6c757d';
+    L.polygon(a.polygon, {{ color: color, weight: 3, fill: true, fillColor: color, fillOpacity: 0.3 }}).addTo(map).bindTooltip(a.event || 'Alert');
+    map.fitBounds(a.polygon, {{ padding: [40, 40], maxZoom: 10 }});
+  }}
+  filterAlerts();
+}}
+
+function showClassicAlert(jsonStr) {{
+  var a = JSON.parse(jsonStr);
+  selectedId = a.identifier;
+  filterAlerts();
+  if (a.polygon && a.polygon.length > 0) map.fitBounds(a.polygon, {{ padding: [50, 50], maxZoom: 12 }});
+  if (window.pywebview) window.pywebview.api.open_classic_alert(jsonStr);
+}}
+
+function filterAlerts() {{
+  var query = document.getElementById('search').value.toLowerCase();
+  var field = document.getElementById('filter').value;
+  var filtered = ALERTS.filter(function(a) {{
+    if (!query) return true;
+    if (field === 'all') {{
+      return (a.event || '').toLowerCase().includes(query) ||
+             (a.severity || '').toLowerCase().includes(query) ||
+             (a.location || '').toLowerCase().includes(query) ||
+             (a.issuer || '').toLowerCase().includes(query) ||
+             (a.description || '').toLowerCase().includes(query);
+    }} else {{
+      var val = '';
+      if (field === 'name') val = a.event || '';
+      else if (field === 'severity') val = a.severity || '';
+      else if (field === 'location') val = a.location || '';
+      else if (field === 'issuer') val = a.issuer || '';
+      return val.toLowerCase().includes(query);
+    }}
+  }});
+  renderList(filtered);
+}}
+
+function getSeverityColor(sev) {{
+  var s = (sev || 'unknown').toLowerCase();
+  if (s === 'extreme') return '#dc3545';
+  if (s === 'severe') return '#fd7e14';
+  if (s === 'moderate') return '#ffc107';
+  if (s === 'minor') return '#0d6efd';
+  return '#6c757d';
+}}
+
+function formatDate(iso) {{
+  if (!iso || iso === 'Immediate Activation' || iso === 'Now') return 'Immediate';
+  if (iso === 'Until Further Notice' || iso === 'Later') return 'Until Further Notice';
+  try {{ var d = new Date(iso); return d.toLocaleString(); }} catch(e) {{ return iso; }}
+}}
+
+function renderList(alerts) {{
+  var el = document.getElementById('alert-list');
+  var ct = document.getElementById('alert-count');
+  ct.textContent = alerts.length + ' alert' + (alerts.length !== 1 ? 's' : '') + ' active';
+  if (alerts.length === 0) {{
+    el.innerHTML = '<div class="no-alerts">Monitoring for alerts...</div>';
+    return;
+  }}
+  var html = '';
+  alerts.forEach(function(a) {{
+    var color = getSeverityColor(a.severity);
+    var sel = a.identifier === selectedId ? ' selected' : '';
+    html += '<div class="alert-item' + sel + '" onclick="selectAlert(\\'' + a.identifier + '\\')">';
+    html += '<div class="alert-item-header">';
+    html += '<span class="alert-item-name">' + (a.event || 'Unknown') + '</span>';
+    html += '<span class="severity-badge" style="background:' + color + ';color:#fff">' + (a.severity || 'Unknown') + '</span>';
+    html += '</div>';
+    html += '<div class="alert-item-location">' + (a.location || 'Unknown') + '</div>';
+    html += '<div class="alert-item-time">' + formatDate(a.start_time) + ' &rarr; ' + formatDate(a.end_time) + '</div>';
+    html += '</div>';
+  }});
+  el.innerHTML = html;
+}}
+
+function selectAlert(id) {{
+  selectedId = id;
+  var a = ALERTS.find(function(x) {{ return x.identifier === id; }});
+  if (!a) return;
+  filterAlerts();
+  showClassicAlert(JSON.stringify(a));
+}}
+
+renderList(ALERTS);
+</script>
+</body>
+</html>"""
+
+    class AlertAPI:
+        def open_classic_alert(self, alert_json_str):
+            alert = json.loads(alert_json_str)
+            html = _build_classic_eas_html(alert)
+            webview.create_window(
+                alert.get("event", "Alert Details"),
+                html=html,
+                width=800, height=650,
+                min_size=(600, 450)
+            )
+
+    api = AlertAPI()
+    window = webview.create_window(
+        "FPAS Alert Monitor - Map View",
+        html=page_html,
+        width=1400, height=850,
+        min_size=(900, 600),
+        js_api=api
+    )
+    return window
+
+
+def _build_classic_eas_html(alert):
+    sev = alert.get("severity", "Unknown").lower()
+    sev_colors = {"extreme": "#ff0000", "severe": "#ff4d00", "moderate": "#ff9900", "minor": "#ffcc00"}
+    sev_color = sev_colors.get(sev, "#ffffff")
+
+    banner_colors = {"extreme": "#ff0000", "severe": "#cc3300", "moderate": "#996600", "minor": "#666600"}
+    banner_bg = banner_colors.get(sev, "#333333")
+
+    def fmt(iso):
+        if not iso or iso in ("Immediate Activation", "Now"): return "Immediate"
+        if iso in ("Until Further Notice", "Later"): return "Until Further Notice"
+        try:
+            from datetime import datetime as _dt
+            return _dt.fromisoformat(iso).strftime("%Y-%m-%d %H:%M:%S %Z")
+        except Exception: return iso
+
+    cap_link = f"https://alerts.kde.org/alert/{alert.get('identifier', '')}"
+    web_link = alert.get("web", "")
+    links_section = ""
+    if web_link:
+        links_section += f'<div style="margin-bottom:6px"><span style="color:#ffcc00">More Info:</span> <a href="{web_link}" style="color:#66ccff" target="_blank">{web_link}</a></div>'
+    links_section += f'<div><span style="color:#ffcc00">CAP Source:</span> <a href="{cap_link}" style="color:#66ccff" target="_blank">{cap_link}</a></div>'
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+* {{ margin: 0; padding: 0; box-sizing: border-box; }}
+body {{ background: #000000; color: #ffffff; font-family: 'Courier New', monospace; overflow-y: auto; }}
+.banner {{ background: {banner_bg}; padding: 14px 20px; text-align: center; font-size: 20px; font-weight: bold; letter-spacing: 3px; color: #ffffff; border-bottom: 3px solid {sev_color}; }}
+.content {{ padding: 20px 24px; }}
+.row {{ display: flex; gap: 20px; margin-bottom: 14px; }}
+.col {{ flex: 1; }}
+.label {{ font-size: 11px; font-weight: bold; color: #ffcc00; text-transform: uppercase; margin-bottom: 4px; letter-spacing: 1px; }}
+.value {{ font-size: 14px; color: #ffffff; line-height: 1.5; }}
+.value-bold {{ font-size: 14px; color: #ffffff; line-height: 1.5; font-weight: bold; }}
+.severity-badge {{ display: inline-block; padding: 3px 12px; background: {sev_color}; color: #000000; font-weight: bold; font-size: 12px; letter-spacing: 1px; margin-bottom: 10px; }}
+.divider {{ border: none; border-top: 1px solid #333333; margin: 14px 0; }}
+.section-title {{ font-size: 12px; font-weight: bold; color: #ffcc00; text-transform: uppercase; margin-bottom: 8px; letter-spacing: 1px; }}
+.desc-block {{ background: #111111; border: 1px solid #333333; padding: 12px; margin-bottom: 12px; line-height: 1.7; font-size: 13px; }}
+.inst-block {{ background: #1a0a00; border: 1px solid #663300; padding: 12px; margin-bottom: 12px; line-height: 1.7; font-size: 13px; color: #ffcc00; }}
+.links-block {{ background: #0a0a1a; border: 1px solid #1a1a4a; padding: 12px; margin-top: 4px; font-size: 12px; }}
+.links-block a {{ text-decoration: none; }}
+.links-block a:hover {{ text-decoration: underline; }}
+.footer {{ padding: 10px 24px; font-size: 10px; color: #666666; border-top: 1px solid #222222; }}
+</style>
+</head>
+<body>
+<div class="banner">EMERGENCY ALERT SYSTEM</div>
+<div class="content">
+  <div class="severity-badge">{alert.get('severity', 'Unknown').upper()}</div>
+  <div style="font-size:22px;font-weight:bold;margin-bottom:6px">{alert.get('event', 'Unknown Alert')}</div>
+  <div style="font-size:13px;color:#aaaaaa;margin-bottom:14px">{alert.get('location', 'Unknown Location')}</div>
+
+  <div class="row">
+    <div class="col"><div class="label">Reporting Agency</div><div class="value">{alert.get('sender_name') or alert.get('issuer', 'Unknown')}</div></div>
+    <div class="col"><div class="label">Category</div><div class="value">{alert.get('category', 'N/A')}</div></div>
+  </div>
+  <div class="row">
+    <div class="col"><div class="label">Urgency</div><div class="value">{alert.get('urgency', 'N/A')}</div></div>
+    <div class="col"><div class="label">Certainty</div><div class="value">{alert.get('certainty', 'N/A')}</div></div>
+  </div>
+  <div class="row">
+    <div class="col"><div class="label">Start Time</div><div class="value">{fmt(alert.get('start_time'))}</div></div>
+    <div class="col"><div class="label">End Time</div><div class="value">{fmt(alert.get('end_time'))}</div></div>
+  </div>
+  {f'<div class="label" style="margin-top:8px">Headline</div><div class="value" style="margin-bottom:10px">{alert["headline"]}</div>' if alert.get('headline') else ''}
+
+  <hr class="divider">
+  <div class="section-title">Details &amp; Summary</div>
+  <div class="desc-block">{alert.get('description', 'No description provided.')}</div>
+
+  <div class="section-title">Tactical Safety Instructions</div>
+  <div class="inst-block">{alert.get('instruction', 'No specific instructions provided.')}</div>
+
+  <hr class="divider">
+  <div class="section-title">Links &amp; References</div>
+  <div class="links-block">{links_section}</div>
+</div>
+<div class="footer">Reporting Node: {alert.get('issuer', 'FOSSWARN')} | Language: {alert.get('language', 'en')} | ID: {alert.get('identifier', 'N/A')}</div>
+</body>
+</html>"""

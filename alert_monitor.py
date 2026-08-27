@@ -14,7 +14,8 @@ from geopy.distance import distance
 import argostranslate.package
 import argostranslate.translate
 
-from ui_templates import trigger_visual_alert, load_settings, SettingsMenuWindow
+import webview
+from ui_templates import trigger_visual_alert, trigger_map_visual_alert, load_settings, SettingsMenuWindow
 
 CONFIG = {}
 API_BASE_URL = "https://alerts.kde.org"
@@ -24,6 +25,8 @@ SEEN_ALERTS_FILE = os.path.join(SCRIPT_DIR, "seen_alerts.json")
 
 ui_ready_event = threading.Event()
 active_ui_window = None
+map_window = None
+window_loaded = threading.Event()
 
 # Thread-safe translation handle
 offline_translator = None
@@ -73,7 +76,23 @@ def local_translate(text):
             return offline_translator.translate(text)
     except Exception as e:
         print(f"[-] Local translation computation failure: {e}")
-    return re.sub(r'[^\x00-\x7F]+', ' ', text)
+    return text
+
+def translate_to_english(text, from_code):
+    if not text.strip() or from_code == "en":
+        return text
+    if from_code in ("ja", "jp") and offline_translator:
+        return local_translate(text)
+    try:
+        installed = argostranslate.translate.get_installed_languages()
+        from_lang = next((l for l in installed if l.code == from_code), None)
+        to_lang = next((l for l in installed if l.code == "en"), None)
+        if from_lang and to_lang:
+            translator = from_lang.get_translation(to_lang)
+            return translator.translate(text)
+    except Exception as e:
+        print(f"[-] Translation to English failed for '{from_code}': {e}")
+    return text
 
 def check_audio_file():
     if CONFIG["PLAY_ALERT_TONE"]:
@@ -133,6 +152,8 @@ def run_direct_espeak_ng(alert_list):
         desc_str = alert['description']
         inst_str = alert['instruction']
 
+        translate_all = CONFIG.get("TRANSLATE_ALL_TO_EN", True)
+
         if raw_lang in ["ja", "jp"]:
             print(f"    [*] Translating Japanese via local model neural pipeline for item {idx + 1}...")
             t_event = local_translate(event_str)
@@ -146,13 +167,29 @@ def run_direct_espeak_ng(alert_list):
                 f"Details: {t_desc}. Action required: {t_inst}."
             )
             current_voice = f"en{variant}"  
+        elif translate_all and raw_lang != "en":
+            print(f"    [*] Translating '{raw_lang}' alert to English for TTS item {idx + 1}...")
+            t_event = translate_to_english(event_str, raw_lang)
+            t_loc = translate_to_english(loc_str, raw_lang)
+            t_desc = translate_to_english(desc_str, raw_lang)
+            t_inst = translate_to_english(inst_str, raw_lang)
+
+            script = (
+                f"Emergency announcement, alert {idx + 1} of {total_alerts}. "
+                f"Target area: {t_loc}. Event: {t_event}. "
+                f"Details: {t_desc}. Action required: {t_inst}."
+            )
+            current_voice = f"en{variant}"
         else:
             script = (
                 f"Alert {idx + 1} of {total_alerts}. "
                 f"Notification: {event_str} for {loc_str}. "
                 f"{desc_str}. {inst_str}."
             )
-            current_voice = f"{raw_lang}{variant}"
+            if raw_lang == "en":
+                current_voice = f"{raw_lang}{variant}"
+            else:
+                current_voice = raw_lang
 
         print(f"    [*] Synthesizing item {idx + 1} via eSpeak NG... [{current_voice}]")
         try:
@@ -164,7 +201,18 @@ def run_direct_espeak_ng(alert_list):
                 "-a", str(volume),
                 script
             ]
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            if result.returncode != 0:
+                print(f"    [-] eSpeak NG returned error for voice '{current_voice}', retrying without variant...")
+                fallback_cmd = [
+                    espeak_executable,
+                    "-v", raw_lang,
+                    "-s", str(rate),
+                    "-p", str(pitch),
+                    "-a", str(volume),
+                    script
+                ]
+                subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(0.5)
         except FileNotFoundError:
             print(f"    [-] Execution Error: '{espeak_executable}' was not found.")
@@ -247,6 +295,19 @@ def find_xml_text(element, tag_name, default=""):
     found = element.find(f".//{{*}}{tag_name}")
     return found.text if found is not None and found.text else default
 
+def parse_polygon_string(polygon_str):
+    if not polygon_str:
+        return []
+    coords = []
+    for pair in polygon_str.strip().split():
+        parts = pair.split(",")
+        if len(parts) == 2:
+            try:
+                coords.append([float(parts[0]), float(parts[1])])
+            except ValueError:
+                continue
+    return coords
+
 def fetch_single_alert_details(alert_id, seen_alerts, counter_lock, status_dict):
     if not isinstance(alert_id, str) or alert_id in seen_alerts:
         return None
@@ -270,13 +331,20 @@ def fetch_single_alert_details(alert_id, seen_alerts, counter_lock, status_dict)
                 "instruction": find_xml_text(root, "instruction", "No specific instructions provided."),
                 "start_time": find_xml_text(root, "effective", "Immediate Activation"),
                 "end_time": find_xml_text(root, "expires", "Until Further Notice"),
-                "location": find_xml_text(root, "areaDesc", "Unknown Location")
+                "location": find_xml_text(root, "areaDesc", "Unknown Location"),
+                "urgency": find_xml_text(root, "urgency", "Unknown"),
+                "certainty": find_xml_text(root, "certainty", "Unknown"),
+                "category": find_xml_text(root, "category", "Unknown"),
+                "headline": find_xml_text(root, "headline", ""),
+                "web": find_xml_text(root, "web", ""),
+                "sender_name": find_xml_text(root, "senderName", ""),
+                "polygon": parse_polygon_string(find_xml_text(root, "polygon", ""))
             }
     except Exception: pass
     return None
 
 def check_for_alerts(bbox, seen_alerts):
-    global active_ui_window
+    global active_ui_window, map_window
     if not CONFIG["TEST_MODE"]:
         seen_alerts = prune_expired_alerts(seen_alerts)
 
@@ -284,9 +352,42 @@ def check_for_alerts(bbox, seen_alerts):
         print(f"[*] [TEST MODE ACTIVE] Simulating threat feed parameters...")
         time.sleep(CONFIG['TEST_START_DELAY_SEC'])
         parsed_new_alerts = [
-            {"identifier": "MOCK-1", "issuer": "w-nws.gov", "event": "Severe Thunderstorm Warning", "severity": "Severe", "language": "en-US", "description": "High winds and intense electrical hazards expected.", "instruction": "Seek immediate structural shelter.", "start_time": "Now", "end_time": "Later", "location": "Sector Alpha"},
-            {"identifier": "MOCK-2", "issuer": "jma.go.jp", "event": "大雨特別警報", "severity": "Extreme", "language": "ja-JP", "description": "大雨と暴風の影響地域。", "instruction": "安全な場所に避難してください。", "start_time": "Now", "end_time": "Later", "location": "東京港"},
-            {"identifier": "MOCK-3", "issuer": "dsns.gov.ua", "event": "Повітряна Тривога", "severity": "Extreme", "language": "uk-UA", "description": "Зафіксовано активність стратегічної авіації.", "instruction": "Негайно прямуйте до укриття.", "start_time": "Now", "end_time": "Later", "location": "Київ"}
+            {
+                "identifier": "MOCK-1", "issuer": "w-nws.gov", "event": "Severe Thunderstorm Warning",
+                "severity": "Severe", "language": "en-US",
+                "description": "High winds and intense electrical hazards expected.",
+                "instruction": "Seek immediate structural shelter.",
+                "start_time": "2026-08-27T14:00:00-04:00", "end_time": "2026-08-27T20:00:00-04:00",
+                "location": "Sector Alpha",
+                "urgency": "Immediate", "certainty": "Observed", "category": "Met",
+                "headline": "Severe Thunderstorm Warning for Sector Alpha",
+                "web": "https://alerts.kde.org", "sender_name": "NWS",
+                "polygon": [[40.9, -74.2], [40.9, -73.8], [40.5, -73.8], [40.5, -74.2], [40.9, -74.2]]
+            },
+            {
+                "identifier": "MOCK-2", "issuer": "jma.go.jp", "event": "大雨特別警報",
+                "severity": "Extreme", "language": "ja-JP",
+                "description": "大雨と暴風の影響地域。",
+                "instruction": "安全な場所に避難してください。",
+                "start_time": "2026-08-27T10:00:00+09:00", "end_time": "2026-08-28T06:00:00+09:00",
+                "location": "東京港",
+                "urgency": "Immediate", "certainty": "Observed", "category": "Met",
+                "headline": "大雨特別警報 - 東京港",
+                "web": "https://www.jma.go.jp", "sender_name": "Japan Meteorological Agency",
+                "polygon": [[35.7, 139.7], [35.7, 140.0], [35.5, 140.0], [35.5, 139.7], [35.7, 139.7]]
+            },
+            {
+                "identifier": "MOCK-3", "issuer": "dsns.gov.ua", "event": "Повітряна Тривога",
+                "severity": "Extreme", "language": "uk-UA",
+                "description": "Зафіксовано активність стратегічної авіації.",
+                "instruction": "Негайно прямуйте до укриття.",
+                "start_time": "2026-08-27T12:00:00+03:00", "end_time": "2026-08-27T18:00:00+03:00",
+                "location": "Київ",
+                "urgency": "Immediate", "certainty": "Observed", "category": "Sec",
+                "headline": "Повітряна Тривога - Київ",
+                "web": "https://alerts.dsns.gov.ua", "sender_name": "DSNS Ukraine",
+                "polygon": [[50.5, 30.3], [50.5, 30.8], [50.3, 30.8], [50.3, 30.3], [50.5, 30.3]]
+            }
         ]
     else:
         print(f"[*] Checking FOSS Public Alert Server for updates... ({datetime.now().strftime('%H:%M:%S')})")
@@ -319,20 +420,38 @@ def check_for_alerts(bbox, seen_alerts):
 
     if parsed_new_alerts:
         print(f"[!] Successfully processed {len(parsed_new_alerts)} active feeds.")
-        ui_ready_event.clear()
-        active_ui_window = None
         
-        # Save tracking data to disk BEFORE triggering the blocking Tkinter loop
         if not CONFIG["TEST_MODE"]: 
             save_seen_alerts(seen_alerts)
         
-        audio_thread = threading.Thread(target=audio_alert_worker, args=(parsed_new_alerts,), daemon=True)
-        audio_thread.start()
-        
-        trigger_visual_alert(CONFIG["UI_TEMPLATE"], parsed_new_alerts, CONFIG["FLIP_INTERVAL_SEC"], capture_ui_reference)
+        if CONFIG.get("UI_MODE", "classic") == "map":
+            audio_thread = threading.Thread(target=audio_alert_worker, args=(parsed_new_alerts,), daemon=True)
+            audio_thread.start()
+
+            window_loaded.wait(timeout=15)
+            if map_window:
+                for alert in parsed_new_alerts:
+                    alert_json = json.dumps(alert, default=str).replace("\\", "\\\\").replace("'", "\\'")
+                    try:
+                        map_window.evaluate_js(f"addAlert('{alert_json}')")
+                    except Exception:
+                        pass
+                first_alert_json = json.dumps(parsed_new_alerts[0], default=str).replace("\\", "\\\\").replace("'", "\\'")
+                try:
+                    map_window.evaluate_js(f"showClassicAlert('{first_alert_json}')")
+                except Exception:
+                    pass
+        else:
+            ui_ready_event.clear()
+            active_ui_window = None
+            
+            audio_thread = threading.Thread(target=audio_alert_worker, args=(parsed_new_alerts,), daemon=True)
+            audio_thread.start()
+            
+            trigger_visual_alert(CONFIG["UI_TEMPLATE"], parsed_new_alerts, CONFIG["FLIP_INTERVAL_SEC"], capture_ui_reference)
 
 def main():
-    global CONFIG
+    global CONFIG, map_window
     print("=== FOSS Public Alert Server Monitor ===")
     menu = SettingsMenuWindow()
     menu.mainloop()
@@ -344,13 +463,30 @@ def main():
     
     seen_alerts = {} if CONFIG["TEST_MODE"] else load_seen_alerts()
     bbox = calculate_bounding_box(CONFIG["HOME_LAT"], CONFIG["HOME_LON"], CONFIG["MONITOR_RADIUS_KM"])
-    try:
-        while True:
-            check_for_alerts(bbox, seen_alerts)
-            if CONFIG["TEST_MODE"]: break
-            time.sleep(CONFIG["CHECK_INTERVAL_SEC"])
-    except KeyboardInterrupt:
-        print("\n[*] Stopped by user command.")
+
+    if CONFIG.get("UI_MODE", "classic") == "map":
+        map_window = trigger_map_visual_alert([], CONFIG["HOME_LAT"], CONFIG["HOME_LON"])
+        def _poll_loop():
+            time.sleep(1.0)
+            window_loaded.set()
+            try:
+                while map_window:
+                    check_for_alerts(bbox, seen_alerts)
+                    if CONFIG["TEST_MODE"]: break
+                    time.sleep(CONFIG["CHECK_INTERVAL_SEC"])
+            except KeyboardInterrupt:
+                pass
+        _t = threading.Thread(target=_poll_loop, daemon=True)
+        _t.start()
+        webview.start()
+    else:
+        try:
+            while True:
+                check_for_alerts(bbox, seen_alerts)
+                if CONFIG["TEST_MODE"]: break
+                time.sleep(CONFIG["CHECK_INTERVAL_SEC"])
+        except KeyboardInterrupt:
+            print("\n[*] Stopped by user command.")
 
 if __name__ == "__main__":
     main()
