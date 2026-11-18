@@ -3,7 +3,7 @@ Monitor alerts like it was on your tv
 
 ## Instructions
 
-- Req [Python 3.14.3](https://www.python.org/downloads/release/python-3143/)
+- Req [Python 3.14.10](https://www.python.org/downloads/release/python-31410/)
 - Req [eSpeak](https://github.com/espeak-ng/espeak-ng/releases) (install in default location)
 - Run `pip install -r requirements.txt`
 - Run `python alert_monitor.py`
