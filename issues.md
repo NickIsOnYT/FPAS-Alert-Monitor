@@ -2,7 +2,7 @@
 2. The program's async handler will sometimes be deleted by the wrong thread, crashing the whole program.
 3. Add a checkbox to translate all alert TTS to English
 4. Add a checkbox to translate all alert text to English
-5. Make speech output pipeline toggle persist on script restart
+5. Make all settings persistent on restart
 6. Change "radius (km)" option in the settings panel to be in the "target base location coordinate" category
 7. Move "check delay (s)" option in the settings panel to the "interface presentation options" next to the "auto close (s)" option
 8. clamp the "initialize alert stream monitor" button to the bottom of the window
