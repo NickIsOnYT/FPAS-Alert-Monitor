@@ -2,3 +2,5 @@ requests>=2.31.0
 geopy>=2.4.1
 pyttsx3>=2.90
 argostranslate>=1.9.6
+pystray>=0.19.5
+Pillow>=10.0.0

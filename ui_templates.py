@@ -7,6 +7,15 @@ import subprocess
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_FILE = os.path.join(SCRIPT_DIR, "settings.json")
+ICON_ICO = os.path.join(SCRIPT_DIR, "Logo.ico")
+ICON_PNG = os.path.join(SCRIPT_DIR, "Logo.png")
+
+def set_window_icon(window):
+    if os.name == "nt" and os.path.isfile(ICON_ICO):
+        window.iconbitmap(ICON_ICO)
+    if os.path.isfile(ICON_PNG):
+        window._icon_image = tk.PhotoImage(file=ICON_PNG)
+        window.iconphoto(True, window._icon_image)
 
 DEFAULT_SETTINGS = {
     "HOME_LAT": 40.7128,
@@ -25,7 +34,13 @@ DEFAULT_SETTINGS = {
     "TTS_VOLUME": 1.0,
     "AUTO_CLOSE_SEC": 0,
     "TEST_MODE": False,
-    "TEST_START_DELAY_SEC": 3
+    "TEST_START_DELAY_SEC": 3,
+    "TRANSLATE_TTS_TO_ENGLISH": False,
+    "TRANSLATE_TEXT_TO_ENGLISH": False,
+    "RUN_IN_BACKGROUND": False,
+    "MIN_ALERT_SEVERITY": "Unknown",
+    "MAX_ALERT_SEVERITY": "Extreme",
+    "ALERT_KEYWORDS": ""
 }
 
 def load_settings():
@@ -50,8 +65,9 @@ def save_settings(settings_dict):
 class SettingsMenuWindow(tk.Tk):
     def __init__(self):
         super().__init__()
+        set_window_icon(self)
         self.title("FOSSWARN Alert Monitor - Configuration Setup")
-        self.geometry("600x710")
+        self.geometry("600x820")
         self.resizable(False, False)
         self.confirmed_start = False
         
@@ -92,19 +108,11 @@ class SettingsMenuWindow(tk.Tk):
         self.ent_lon = ttk.Entry(coord_frame, width=12)
         self.ent_lon.insert(0, str(self.settings["HOME_LON"]))
         self.ent_lon.grid(row=0, column=3, padx=5, pady=4)
-        
-        range_frame = ttk.LabelFrame(main_frame, text=" Operational Intervals & Scope ", padding="10")
-        range_frame.pack(fill=tk.X, pady=4)
-        
-        ttk.Label(range_frame, text="Radius (KM):").grid(row=0, column=0, sticky=tk.W, padx=5, pady=4)
-        self.ent_radius = ttk.Entry(range_frame, width=10)
+
+        ttk.Label(coord_frame, text="Radius (KM):").grid(row=1, column=0, sticky=tk.W, padx=5, pady=4)
+        self.ent_radius = ttk.Entry(coord_frame, width=10)
         self.ent_radius.insert(0, str(self.settings["MONITOR_RADIUS_KM"]))
-        self.ent_radius.grid(row=0, column=1, padx=5, pady=4)
-        
-        ttk.Label(range_frame, text="Check Delay (s):").grid(row=0, column=2, sticky=tk.W, padx=5, pady=4)
-        self.ent_interval = ttk.Entry(range_frame, width=10)
-        self.ent_interval.insert(0, str(self.settings["CHECK_INTERVAL_SEC"]))
-        self.ent_interval.grid(row=0, column=3, padx=5, pady=4)
+        self.ent_radius.grid(row=1, column=1, padx=5, pady=4)
         
         ui_frame = ttk.LabelFrame(main_frame, text=" Interface Presentation Options ", padding="10")
         ui_frame.pack(fill=tk.X, pady=4)
@@ -123,6 +131,11 @@ class SettingsMenuWindow(tk.Tk):
         self.ent_close = ttk.Entry(ui_frame, width=8)
         self.ent_close.insert(0, str(self.settings["AUTO_CLOSE_SEC"]))
         self.ent_close.grid(row=1, column=1, padx=5, pady=4)
+
+        ttk.Label(ui_frame, text="Check Delay (s):").grid(row=1, column=2, sticky=tk.W, padx=5, pady=4)
+        self.ent_interval = ttk.Entry(ui_frame, width=8)
+        self.ent_interval.insert(0, str(self.settings["CHECK_INTERVAL_SEC"]))
+        self.ent_interval.grid(row=1, column=3, padx=5, pady=4)
         
         audio_frame = ttk.LabelFrame(main_frame, text=" Audio Tone & Direct eSpeak NG Configuration ", padding="10")
         audio_frame.pack(fill=tk.X, pady=4)
@@ -132,6 +145,12 @@ class SettingsMenuWindow(tk.Tk):
         
         self.var_tts = tk.BooleanVar(value=self.settings.get("ENABLE_TTS", True))
         ttk.Checkbutton(audio_frame, text="Enable Speech Output Pipeline", variable=self.var_tts).grid(row=0, column=2, columnspan=2, sticky=tk.W, padx=5, pady=2)
+
+        self.var_translate_tts = tk.BooleanVar(value=self.settings.get("TRANSLATE_TTS_TO_ENGLISH", False))
+        ttk.Checkbutton(audio_frame, text="Translate All Alert TTS to English", variable=self.var_translate_tts).grid(row=5, column=0, columnspan=2, sticky=tk.W, padx=5, pady=2)
+
+        self.var_translate_text = tk.BooleanVar(value=self.settings.get("TRANSLATE_TEXT_TO_ENGLISH", False))
+        ttk.Checkbutton(audio_frame, text="Translate All Alert Text to English", variable=self.var_translate_text).grid(row=5, column=2, columnspan=2, sticky=tk.W, padx=5, pady=2)
         
         ttk.Label(audio_frame, text="Siren Path:").grid(row=1, column=0, sticky=tk.W, padx=5, pady=4)
         self.ent_tone_path = ttk.Entry(audio_frame, width=16)
@@ -173,15 +192,37 @@ class SettingsMenuWindow(tk.Tk):
 
         btn_test_audio = ttk.Button(audio_frame, text="🔊 Test Audio Tuning", command=self._preview_voice_configuration)
         btn_test_audio.grid(row=4, column=0, columnspan=4, sticky="ew", padx=5, pady=(8, 2))
+
+        filter_frame = ttk.LabelFrame(main_frame, text=" Popup Alert Filters ", padding="10")
+        filter_frame.pack(fill=tk.X, pady=4)
+
+        severity_names = ["Unknown", "Minor", "Moderate", "Severe", "Extreme"]
+        ttk.Label(filter_frame, text="Minimum Severity:").grid(row=0, column=0, sticky=tk.W, padx=5, pady=4)
+        self.combo_min_severity = ttk.Combobox(filter_frame, values=severity_names, width=12, state="readonly")
+        self.combo_min_severity.set(self.settings.get("MIN_ALERT_SEVERITY", "Unknown"))
+        self.combo_min_severity.grid(row=0, column=1, padx=5, pady=4)
+
+        ttk.Label(filter_frame, text="Maximum Severity:").grid(row=0, column=2, sticky=tk.W, padx=5, pady=4)
+        self.combo_max_severity = ttk.Combobox(filter_frame, values=severity_names, width=12, state="readonly")
+        self.combo_max_severity.set(self.settings.get("MAX_ALERT_SEVERITY", "Extreme"))
+        self.combo_max_severity.grid(row=0, column=3, padx=5, pady=4)
+
+        ttk.Label(filter_frame, text="Title / Description / Location Keywords:").grid(row=1, column=0, columnspan=2, sticky=tk.W, padx=5, pady=(6, 2))
+        self.ent_keywords = ttk.Entry(filter_frame, width=54)
+        self.ent_keywords.insert(0, self.settings.get("ALERT_KEYWORDS", ""))
+        self.ent_keywords.grid(row=2, column=0, columnspan=4, sticky="ew", padx=5, pady=4)
         
         debug_frame = ttk.Frame(main_frame, padding="5")
         debug_frame.pack(fill=tk.X, pady=4)
         
         self.var_test = tk.BooleanVar(value=self.settings["TEST_MODE"])
         ttk.Checkbutton(debug_frame, text="Enable Test Mode (Simulate Hazards On Launch)", variable=self.var_test).pack(side=tk.LEFT, anchor=tk.W)
+
+        self.var_background = tk.BooleanVar(value=self.settings.get("RUN_IN_BACKGROUND", False))
+        ttk.Checkbutton(debug_frame, text="Run in Background (System Tray)", variable=self.var_background).pack(side=tk.RIGHT, anchor=tk.E)
         
         btn_start = ttk.Button(main_frame, text="Initialize Alert Stream Monitor", command=self._on_confirm)
-        btn_start.pack(fill=tk.X, ipady=8, pady=(10, 0))
+        btn_start.pack(side=tk.BOTTOM, fill=tk.X, ipady=8, pady=(10, 0))
 
     def _preview_voice_configuration(self):
         try:
@@ -239,6 +280,12 @@ class SettingsMenuWindow(tk.Tk):
             self.settings["ENABLE_TTS"] = self.var_tts.get()
             self.settings["ALERT_TONE_PATH"] = self.ent_tone_path.get()
             self.settings["TEST_MODE"] = self.var_test.get()
+            self.settings["RUN_IN_BACKGROUND"] = self.var_background.get()
+            self.settings["TRANSLATE_TTS_TO_ENGLISH"] = self.var_translate_tts.get()
+            self.settings["TRANSLATE_TEXT_TO_ENGLISH"] = self.var_translate_text.get()
+            self.settings["MIN_ALERT_SEVERITY"] = self.combo_min_severity.get()
+            self.settings["MAX_ALERT_SEVERITY"] = self.combo_max_severity.get()
+            self.settings["ALERT_KEYWORDS"] = self.ent_keywords.get().strip()
             
             self.settings["TTS_VARIANT"] = self.combo_variant.get().split(" ")[0].strip()
             self.settings["TTS_PITCH"] = int(self.ent_pitch.get())
@@ -255,8 +302,9 @@ class SettingsMenuWindow(tk.Tk):
             messagebox.showerror("Validation Error", "Please ensure all parameters are configured correctly.")
 
 class ResizableScrollableAlertWindow(tk.Tk):
-    def __init__(self, theme_name, alerts_list, rotation_sec):
+    def __init__(self, theme_name, alerts_list, rotation_sec, test_mode=False):
         super().__init__()
+        set_window_icon(self)
         self.title("Emergency Alert System")
         self.geometry("800x580")
         self.minsize(550, 420)
@@ -266,6 +314,7 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.current_idx = 0
         self.auto_close_job = None
         self.rotation_timer_id = None
+        self.test_mode = test_mode
         
         themes = {
             "US EAS":              {"bg": "#000000", "panel": "#111111", "header": "#ff0000", "text": "#ffffff", "accent": "#ffff00", "banner": "EMERGENCY ALERT SYSTEM", "font": "Courier New"},
@@ -275,7 +324,7 @@ class ResizableScrollableAlertWindow(tk.Tk):
             "Amber":               {"bg": "#1c1202", "panel": "#382303", "header": "#ff9d00", "text": "#fcedd7", "accent": "#ffd494", "banner": "WARNING PROTOCOL", "font": "Arial"},
             "Gray":                {"bg": "#121314", "panel": "#242629", "header": "#cfd2d6", "text": "#ffffff", "accent": "#a1a6ab", "banner": "INCIDENT UPDATE", "font": "Arial"},
             "Blue":                {"bg": "#051329", "panel": "#0b264f", "header": "#3399ff", "text": "#ffffff", "accent": "#99ccff", "banner": "WEATHER SERVICE", "font": "Arial"},
-            "Black":               {"bg": "#000000", "panel": "#121212", "header": "#ffffff", "text": "#ffffff", "accent": "#e0e0e0", "banner": "ALERT DATA LINK", "font": "Arial"}
+            "Black":               {"bg": "#000000", "panel": "#121212", "header": "#ffffff", "text": "#ffffff", "accent": "#e0e0e0", "banner": "REPORTING AGENCY", "font": "Arial"}
         }
         self.colors = themes.get(theme_name, themes["US EAS"])
         self.font_family = self.colors["font"]
@@ -320,6 +369,10 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.lbl_index = tk.Label(text_container, text="Alert 1 of 1", font=(self.font_family, 10, "bold"), fg=self.colors["accent"], bg=self.colors["panel"])
         self.lbl_index.pack(anchor="w", pady=(0, 6))
 
+        if self.test_mode:
+            self.lbl_test = tk.Label(text_container, text="TEST MODE ACTIVE", font=(self.font_family, 10, "bold"), fg="#000000", bg="#ffcc00")
+            self.lbl_test.pack(anchor="w", pady=(0, 6))
+
         self.outer_container = tk.Frame(self, bg=self.colors["bg"])
         self.outer_container.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
 
@@ -362,12 +415,6 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.lbl_inst = tk.Label(self.scroll_content_frame, text="", font=(self.font_family, 12, "bold"), fg=self.colors["text"], bg=self.colors["bg"], justify=tk.LEFT, anchor="w")
         self.lbl_inst.pack(fill=tk.X, anchor="w", pady=(0, 15))
         
-        self.footer_panel = tk.Frame(self, bg=self.colors["panel"])
-        self.footer_panel.pack(fill=tk.X, side=tk.BOTTOM, padx=10, pady=10)
-        
-        self.lbl_issuer = tk.Label(self.footer_panel, text="Source Node", font=(self.font_family, 9), fg=self.colors["text"], bg=self.colors["panel"])
-        self.lbl_issuer.pack(side=tk.LEFT, padx=8, pady=5)
-
     def _on_canvas_resize(self, event):
         self.canvas.itemconfig(self.canvas_window_id, width=event.width)
         wrap_width = event.width - 25
@@ -385,6 +432,12 @@ class ResizableScrollableAlertWindow(tk.Tk):
         if not self.alerts or self.current_idx >= len(self.alerts): return
         alert = self.alerts[self.current_idx]
         self.canvas.yview_moveto(0)
+
+        issuer = str(alert.get("issuer", "FOSSWARN Node Network"))
+        if getattr(self, "colors", {}).get("banner") == "REPORTING AGENCY":
+            self.lbl_banner.config(text=f"REPORTING AGENCY: {issuer}")
+        elif getattr(self, "colors", {}).get("banner"):
+            self.lbl_banner.config(text=self.colors["banner"])
         
         self.lbl_index.config(text=f"Threat Stream {self.current_idx + 1} of {len(self.alerts)}")
         event_text = str(alert.get("event", "Hazard Emergency")).upper()
@@ -397,7 +450,6 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.lbl_time.config(text=f"Effective: {alert.get('start_time', 'Immediate')} -> Expires: {alert.get('end_time', 'Continuous')}")
         self.lbl_desc.config(text=alert.get("description", "No explicit technical log details found."))
         self.lbl_inst.config(text=alert.get("instruction", "Observe local safety management directives."))
-        self.lbl_issuer.config(text=f"Reporting Agency: {alert.get('issuer', 'FOSSWARN Node Network')} [{alert.get('language', 'en')}]")
 
     def _schedule_next_rotation(self, delay_ms):
         if self.rotation_timer_id: self.after_cancel(self.rotation_timer_id)
@@ -420,7 +472,7 @@ class ResizableScrollableAlertWindow(tk.Tk):
         if self.auto_close_job: self.after_cancel(self.auto_close_job)
         self.auto_close_job = self.after(timeout_sec * 1000, self.destroy)
 
-def trigger_visual_alert(template, alerts_list, flip_interval, audio_worker_callback=None):
-    app = ResizableScrollableAlertWindow(theme_name=template, alerts_list=alerts_list, rotation_sec=flip_interval)
+def trigger_visual_alert(template, alerts_list, flip_interval, audio_worker_callback=None, test_mode=False):
+    app = ResizableScrollableAlertWindow(theme_name=template, alerts_list=alerts_list, rotation_sec=flip_interval, test_mode=test_mode)
     if audio_worker_callback: audio_worker_callback(app)
     app.mainloop()

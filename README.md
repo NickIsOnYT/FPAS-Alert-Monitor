@@ -19,3 +19,7 @@ Monitor alerts like it was on your tv
 - Place a pin on the map, then enter its properties
 - Copy the coordinates (lat & lon)
 - Put the coordinates in the correct boxes in the config menu
+
+### Window and tray icon:
+- `Logo.ico` and `Logo.png` are used for application windows and the system tray icon.
+- Enable **Run in Background (System Tray)** in the settings to show the tray icon. Right-click it and select **Exit** to stop the monitor.

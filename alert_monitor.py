@@ -24,9 +24,14 @@ SEEN_ALERTS_FILE = os.path.join(SCRIPT_DIR, "seen_alerts.json")
 
 ui_ready_event = threading.Event()
 active_ui_window = None
+active_ui_lock = threading.Lock()
+seen_alerts_lock = threading.Lock()
+monitor_running = True
+monitor_stop_event = threading.Event()
 
 # Thread-safe translation handle
 offline_translator = None
+translator_cache = {}
 
 def init_offline_translation(from_code="ja", to_code="en"):
     global offline_translator
@@ -64,16 +69,49 @@ def init_offline_translation(from_code="ja", to_code="en"):
     except Exception as e:
         print(f"[-] Error setting up offline translation package: {e}")
 
-def local_translate(text):
-    global offline_translator
-    if not text.strip():
+def get_local_translator(from_code, to_code="en"):
+    if not from_code:
+        return None
+    key = (from_code, to_code)
+    if key in translator_cache:
+        return translator_cache[key]
+    try:
+        installed_languages = argostranslate.translate.get_installed_languages()
+        from_lang = next((lang for lang in installed_languages if lang.code == from_code), None)
+        to_lang = next((lang for lang in installed_languages if lang.code == to_code), None)
+        if from_lang and to_lang:
+            translator = from_lang.get_translation(to_lang)
+            translator_cache[key] = translator
+            return translator
+        argostranslate.package.update_package_index()
+        package = next((
+            item for item in argostranslate.package.get_available_packages()
+            if item.from_code == from_code and item.to_code == to_code
+        ), None)
+        if package:
+            argostranslate.package.install_from_path(package.download())
+            installed_languages = argostranslate.translate.get_installed_languages()
+            from_lang = next((lang for lang in installed_languages if lang.code == from_code), None)
+            to_lang = next((lang for lang in installed_languages if lang.code == to_code), None)
+            if from_lang and to_lang:
+                translator = from_lang.get_translation(to_lang)
+                translator_cache[key] = translator
+                return translator
+    except Exception as e:
+        print(f"[-] Local translation setup failure: {e}")
+    return None
+
+def local_translate(text, from_code=None):
+    if not text or not str(text).strip():
         return ""
     try:
-        if offline_translator:
-            return offline_translator.translate(text)
+        translator = get_local_translator(from_code, "en") if from_code else offline_translator
+        if translator:
+            translated = translator.translate(str(text))
+            return translated if translated else str(text)
     except Exception as e:
         print(f"[-] Local translation computation failure: {e}")
-    return re.sub(r'[^\x00-\x7F]+', ' ', text)
+    return re.sub(r'[^\x00-\x7F]+', ' ', str(text))
 
 def check_audio_file():
     if CONFIG["PLAY_ALERT_TONE"]:
@@ -109,6 +147,7 @@ def run_direct_espeak_ng(alert_list):
     pitch = CONFIG.get("TTS_PITCH", 50)
     variant = CONFIG.get("TTS_VARIANT", "+m3")
     fallback_lang = CONFIG.get("DEFAULT_ESPEAK_LANG", "en").lower()
+    translate_tts = CONFIG.get("TRANSLATE_TTS_TO_ENGLISH", False)
 
     espeak_executable = "espeak-ng"
     common_windows_paths = [
@@ -133,26 +172,27 @@ def run_direct_espeak_ng(alert_list):
         desc_str = alert['description']
         inst_str = alert['instruction']
 
-        if raw_lang in ["ja", "jp"]:
-            print(f"    [*] Translating Japanese via local model neural pipeline for item {idx + 1}...")
-            t_event = local_translate(event_str)
-            t_loc = local_translate(loc_str)
-            t_desc = local_translate(desc_str)
-            t_inst = local_translate(inst_str)
+        if (translate_tts and raw_lang != "en") or raw_lang in ["ja", "jp", "uk"]:
+            print(f"    [*] Translating {raw_lang} alert text to English for item {idx + 1}...")
+            source_lang = "ja" if raw_lang in ["ja", "jp"] else raw_lang
+            t_event = local_translate(event_str, source_lang)
+            t_loc = local_translate(loc_str, source_lang)
+            t_desc = local_translate(desc_str, source_lang)
+            t_inst = local_translate(inst_str, source_lang)
             
             script = (
                 f"Emergency announcement, alert {idx + 1} of {total_alerts}. "
                 f"Target area: {t_loc}. Event: {t_event}. "
                 f"Details: {t_desc}. Action required: {t_inst}."
             )
-            current_voice = f"en{variant}"  
+            current_voice = f"en{variant}"
         else:
             script = (
                 f"Alert {idx + 1} of {total_alerts}. "
                 f"Notification: {event_str} for {loc_str}. "
                 f"{desc_str}. {inst_str}."
             )
-            current_voice = f"{raw_lang}{variant}"
+            current_voice = "uk" if raw_lang == "uk" else f"{raw_lang}{variant}"
 
         print(f"    [*] Synthesizing item {idx + 1} via eSpeak NG... [{current_voice}]")
         try:
@@ -164,7 +204,10 @@ def run_direct_espeak_ng(alert_list):
                 "-a", str(volume),
                 script
             ]
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            completed = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if completed.returncode != 0 and raw_lang == "uk" and current_voice != "uk":
+                fallback_cmd = [espeak_executable, "-v", "uk", "-s", str(rate), "-p", str(pitch), "-a", str(volume), script]
+                subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(0.5)
         except FileNotFoundError:
             print(f"    [-] Execution Error: '{espeak_executable}' was not found.")
@@ -174,7 +217,6 @@ def run_direct_espeak_ng(alert_list):
             break
 
 def audio_alert_worker(alert_list):
-    global active_ui_window
     try:
         if CONFIG["PLAY_ALERT_TONE"]:
             play_sound(CONFIG["ALERT_TONE_PATH"], async_mode=False)
@@ -186,14 +228,20 @@ def audio_alert_worker(alert_list):
         run_direct_espeak_ng(alert_list)
                 
         ui_ready_event.wait(timeout=2)
-        if active_ui_window and CONFIG["AUTO_CLOSE_SEC"] > 0:
-            active_ui_window.schedule_auto_close(CONFIG["AUTO_CLOSE_SEC"])
+        with active_ui_lock:
+            window_instance = active_ui_window
+        if window_instance and CONFIG["AUTO_CLOSE_SEC"] > 0:
+            try:
+                window_instance.after(0, lambda: window_instance.schedule_auto_close(CONFIG["AUTO_CLOSE_SEC"]))
+            except Exception:
+                pass
     except Exception as e:
         print(f"[-] Audio worker background exception: {e}")
 
 def capture_ui_reference(window_instance):
     global active_ui_window
-    active_ui_window = window_instance
+    with active_ui_lock:
+        active_ui_window = window_instance
     ui_ready_event.set()
 
 def calculate_bounding_box(lat, lon, radius_km):
@@ -220,18 +268,22 @@ def load_seen_alerts():
     return {}
 
 def save_seen_alerts(seen_dict):
-    try:
-        with open(SEEN_ALERTS_FILE, 'w') as f:
-            json.dump(seen_dict, f, indent=4)
-    except Exception as e:
-        print(f"[-] Error saving tracking file: {e}")
+    with seen_alerts_lock:
+        try:
+            with open(SEEN_ALERTS_FILE, 'w') as f:
+                json.dump(seen_dict, f, indent=4)
+        except Exception as e:
+            print(f"[-] Error saving tracking file: {e}")
 
 def parse_iso_timestamp(timestamp_str):
     if not timestamp_str or "Until Further Notice" in timestamp_str:
         return None
     try:
         ts = timestamp_str.replace("Z", "+00:00")
-        return datetime.fromisoformat(ts)
+        parsed = datetime.fromisoformat(ts)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
     except Exception: return None
 
 def prune_expired_alerts(seen_dict):
@@ -248,8 +300,11 @@ def find_xml_text(element, tag_name, default=""):
     return found.text if found is not None and found.text else default
 
 def fetch_single_alert_details(alert_id, seen_alerts, counter_lock, status_dict):
-    if not isinstance(alert_id, str) or alert_id in seen_alerts:
+    if not isinstance(alert_id, str):
         return None
+    with seen_alerts_lock:
+        if alert_id in seen_alerts:
+            return None
     try:
         detail_resp = requests.get(f"{API_BASE_URL}/alert/{alert_id}", timeout=7)
         if detail_resp.status_code == 200:
@@ -275,6 +330,43 @@ def fetch_single_alert_details(alert_id, seen_alerts, counter_lock, status_dict)
     except Exception: pass
     return None
 
+def severity_rank(severity):
+    normalized = str(severity).strip().lower()
+    ranks = {"unknown": 0, "minor": 1, "moderate": 2, "severe": 3, "extreme": 4}
+    return ranks.get(normalized, 0)
+
+def alert_passes_filters(alert):
+    minimum = severity_rank(CONFIG.get("MIN_ALERT_SEVERITY", "Unknown"))
+    maximum = severity_rank(CONFIG.get("MAX_ALERT_SEVERITY", "Extreme"))
+    alert_rank = severity_rank(alert.get("severity", "Unknown"))
+    if not (minimum <= alert_rank <= maximum):
+        return False
+
+    keywords = str(CONFIG.get("ALERT_KEYWORDS", "")).strip()
+    if not keywords:
+        return True
+    searchable = " ".join([
+        str(alert.get("event", "")),
+        str(alert.get("description", "")),
+        str(alert.get("instruction", "")),
+        str(alert.get("location", "")),
+        str(alert.get("issuer", ""))
+    ]).lower()
+    for keyword in (item.strip().lower() for item in keywords.split(",")):
+        if keyword and keyword in searchable:
+            return True
+    return False
+
+def translate_alert_text(alert):
+    if not CONFIG.get("TRANSLATE_TEXT_TO_ENGLISH", False):
+        return alert
+    raw_lang = str(alert.get("language", "en")).split("-")[0].lower()
+    if raw_lang in ("en", ""):
+        return alert
+    for field in ("event", "description", "instruction", "location"):
+        alert[field] = local_translate(str(alert.get(field, "")), raw_lang)
+    return alert
+
 def check_for_alerts(bbox, seen_alerts):
     global active_ui_window
     if not CONFIG["TEST_MODE"]:
@@ -299,7 +391,8 @@ def check_for_alerts(bbox, seen_alerts):
         except Exception: return
 
         if not isinstance(alert_ids, list): return
-        unseen_ids = [aid for aid in alert_ids if isinstance(aid, str) and aid not in seen_alerts]
+        with seen_alerts_lock:
+            unseen_ids = [aid for aid in alert_ids if isinstance(aid, str) and aid not in seen_alerts]
         total_unseen = len(unseen_ids)
 
         if total_unseen == 0: return
@@ -313,14 +406,25 @@ def check_for_alerts(bbox, seen_alerts):
             for future in as_completed(future_to_id):
                 result = future.result()
                 if result:
-                    seen_alerts[result["identifier"]] = result["end_time"]
+                    with seen_alerts_lock:
+                        seen_alerts[result["identifier"]] = result["end_time"]
                     parsed_new_alerts.append(result)
         print("")
 
+    filtered_alerts = []
+    for alert in parsed_new_alerts:
+        alert = translate_alert_text(alert)
+        if alert_passes_filters(alert):
+            filtered_alerts.append(alert)
+    parsed_new_alerts = filtered_alerts
+
     if parsed_new_alerts:
         print(f"[!] Successfully processed {len(parsed_new_alerts)} active feeds.")
+        if monitor_stop_event.is_set():
+            return
         ui_ready_event.clear()
-        active_ui_window = None
+        with active_ui_lock:
+            active_ui_window = None
         
         # Save tracking data to disk BEFORE triggering the blocking Tkinter loop
         if not CONFIG["TEST_MODE"]: 
@@ -329,10 +433,10 @@ def check_for_alerts(bbox, seen_alerts):
         audio_thread = threading.Thread(target=audio_alert_worker, args=(parsed_new_alerts,), daemon=True)
         audio_thread.start()
         
-        trigger_visual_alert(CONFIG["UI_TEMPLATE"], parsed_new_alerts, CONFIG["FLIP_INTERVAL_SEC"], capture_ui_reference)
+        trigger_visual_alert(CONFIG["UI_TEMPLATE"], parsed_new_alerts, CONFIG["FLIP_INTERVAL_SEC"], capture_ui_reference, CONFIG["TEST_MODE"])
 
 def main():
-    global CONFIG
+    global CONFIG, monitor_running
     print("=== FOSS Public Alert Server Monitor ===")
     menu = SettingsMenuWindow()
     menu.mainloop()
@@ -340,15 +444,51 @@ def main():
     CONFIG = load_settings()
     check_audio_file()
     
-    init_offline_translation("ja", "en")
+    if CONFIG.get("TRANSLATE_TEXT_TO_ENGLISH") or CONFIG.get("TRANSLATE_TTS_TO_ENGLISH"):
+        init_offline_translation("ja", "en")
+
+    tray_icon = None
+    if CONFIG.get("RUN_IN_BACKGROUND", False):
+        try:
+            import pystray
+            from PIL import Image
+
+            icon_path = os.path.join(SCRIPT_DIR, "Logo.png")
+            icon_image = Image.open(icon_path).convert("RGBA")
+
+            def stop_monitor(icon, item):
+                global monitor_running
+                monitor_running = False
+                monitor_stop_event.set()
+                with active_ui_lock:
+                    window_instance = active_ui_window
+                if window_instance:
+                    try:
+                        window_instance.after(0, window_instance.destroy)
+                    except Exception as e:
+                        print(f"[-] Could not close the active alert window: {e}")
+                icon.stop()
+
+            tray_icon = pystray.Icon(
+                "FPAS Alert Monitor",
+                icon_image,
+                "FPAS Alert Monitor",
+                menu=pystray.Menu(pystray.MenuItem("Exit", stop_monitor))
+            )
+            threading.Thread(target=tray_icon.run, daemon=True).start()
+        except Exception as e:
+            print(f"[-] System tray unavailable: {e}")
     
     seen_alerts = {} if CONFIG["TEST_MODE"] else load_seen_alerts()
     bbox = calculate_bounding_box(CONFIG["HOME_LAT"], CONFIG["HOME_LON"], CONFIG["MONITOR_RADIUS_KM"])
     try:
-        while True:
+        while monitor_running and not monitor_stop_event.is_set():
             check_for_alerts(bbox, seen_alerts)
             if CONFIG["TEST_MODE"]: break
-            time.sleep(CONFIG["CHECK_INTERVAL_SEC"])
+            for _ in range(CONFIG["CHECK_INTERVAL_SEC"]):
+                if not monitor_running or monitor_stop_event.is_set():
+                    break
+                time.sleep(1)
     except KeyboardInterrupt:
         print("\n[*] Stopped by user command.")
 
