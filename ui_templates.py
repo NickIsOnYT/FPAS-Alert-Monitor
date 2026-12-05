@@ -67,8 +67,17 @@ class SettingsMenuWindow(tk.Tk):
         super().__init__()
         set_window_icon(self)
         self.title("FOSSWARN Alert Monitor - Configuration Setup")
-        self.geometry("600x820")
-        self.resizable(False, False)
+
+        # Fit the window to the available screen space on small laptop displays.
+        screen_w = self.winfo_screenwidth()
+        screen_h = self.winfo_screenheight()
+        win_w = min(600, max(380, screen_w - 80))
+        win_h = min(820, max(300, screen_h - 100))
+        pos_x = max(0, (screen_w - win_w) // 2)
+        pos_y = max(0, (screen_h - win_h) // 2 - 20)
+        self.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+        self.minsize(380, 300)
+        self.resizable(True, True)
         self.confirmed_start = False
         
         self.settings = load_settings()
@@ -92,11 +101,37 @@ class SettingsMenuWindow(tk.Tk):
     def _build_ui(self):
         main_frame = ttk.Frame(self, padding="15")
         main_frame.pack(fill=tk.BOTH, expand=True)
-        
-        title_lbl = ttk.Label(main_frame, text="FOSSWARN Alert Monitor Setup", font=("Arial", 14, "bold"), foreground="#ffffff")
+
+        # Footer packed first so the start button stays clamped to the bottom
+        # of the window no matter how small the window is resized.
+        footer_frame = ttk.Frame(main_frame)
+        footer_frame.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        btn_start = ttk.Button(footer_frame, text="Initialize Alert Stream Monitor", command=self._on_confirm)
+        btn_start.pack(fill=tk.X, ipady=8)
+
+        # Everything else lives in a scrollable body that fills the remaining space.
+        body_frame = ttk.Frame(main_frame)
+        body_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        self.scroll_canvas = tk.Canvas(body_frame, bg="#18181c", highlightthickness=0)
+        self.scroll_scrollbar = ttk.Scrollbar(body_frame, orient="vertical", command=self.scroll_canvas.yview)
+        self.scroll_canvas.configure(yscrollcommand=self.scroll_scrollbar.set)
+
+        self.scroll_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.scroll_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        scroll_content = ttk.Frame(self.scroll_canvas)
+        self.scroll_content = scroll_content
+        self._scroll_window_id = self.scroll_canvas.create_window((0, 0), window=scroll_content, anchor="nw")
+
+        scroll_content.bind("<Configure>", self._on_scroll_content_configure)
+        self.scroll_canvas.bind("<Configure>", self._on_scroll_canvas_configure)
+        self.bind("<MouseWheel>", self._on_config_mousewheel)
+
+        title_lbl = ttk.Label(scroll_content, text="FOSSWARN Alert Monitor Setup", font=("Arial", 14, "bold"), foreground="#ffffff")
         title_lbl.pack(pady=(0, 10))
         
-        coord_frame = ttk.LabelFrame(main_frame, text=" Target Base Location Coordinates ", padding="10")
+        coord_frame = ttk.LabelFrame(scroll_content, text=" Target Base Location Coordinates ", padding="10")
         coord_frame.pack(fill=tk.X, pady=4)
         
         ttk.Label(coord_frame, text="Latitude:").grid(row=0, column=0, sticky=tk.W, padx=5, pady=4)
@@ -114,7 +149,7 @@ class SettingsMenuWindow(tk.Tk):
         self.ent_radius.insert(0, str(self.settings["MONITOR_RADIUS_KM"]))
         self.ent_radius.grid(row=1, column=1, padx=5, pady=4)
         
-        ui_frame = ttk.LabelFrame(main_frame, text=" Interface Presentation Options ", padding="10")
+        ui_frame = ttk.LabelFrame(scroll_content, text=" Interface Presentation Options ", padding="10")
         ui_frame.pack(fill=tk.X, pady=4)
         
         ttk.Label(ui_frame, text="Theme Template:").grid(row=0, column=0, sticky=tk.W, padx=5, pady=4)
@@ -137,7 +172,7 @@ class SettingsMenuWindow(tk.Tk):
         self.ent_interval.insert(0, str(self.settings["CHECK_INTERVAL_SEC"]))
         self.ent_interval.grid(row=1, column=3, padx=5, pady=4)
         
-        audio_frame = ttk.LabelFrame(main_frame, text=" Audio Tone & Direct eSpeak NG Configuration ", padding="10")
+        audio_frame = ttk.LabelFrame(scroll_content, text=" Audio Tone & Direct eSpeak NG Configuration ", padding="10")
         audio_frame.pack(fill=tk.X, pady=4)
         
         self.var_tone = tk.BooleanVar(value=self.settings["PLAY_ALERT_TONE"])
@@ -193,7 +228,7 @@ class SettingsMenuWindow(tk.Tk):
         btn_test_audio = ttk.Button(audio_frame, text="🔊 Test Audio Tuning", command=self._preview_voice_configuration)
         btn_test_audio.grid(row=4, column=0, columnspan=4, sticky="ew", padx=5, pady=(8, 2))
 
-        filter_frame = ttk.LabelFrame(main_frame, text=" Popup Alert Filters ", padding="10")
+        filter_frame = ttk.LabelFrame(scroll_content, text=" Popup Alert Filters ", padding="10")
         filter_frame.pack(fill=tk.X, pady=4)
 
         severity_names = ["Unknown", "Minor", "Moderate", "Severe", "Extreme"]
@@ -212,7 +247,7 @@ class SettingsMenuWindow(tk.Tk):
         self.ent_keywords.insert(0, self.settings.get("ALERT_KEYWORDS", ""))
         self.ent_keywords.grid(row=2, column=0, columnspan=4, sticky="ew", padx=5, pady=4)
         
-        debug_frame = ttk.Frame(main_frame, padding="5")
+        debug_frame = ttk.Frame(scroll_content, padding="5")
         debug_frame.pack(fill=tk.X, pady=4)
         
         self.var_test = tk.BooleanVar(value=self.settings["TEST_MODE"])
@@ -220,9 +255,28 @@ class SettingsMenuWindow(tk.Tk):
 
         self.var_background = tk.BooleanVar(value=self.settings.get("RUN_IN_BACKGROUND", False))
         ttk.Checkbutton(debug_frame, text="Run in Background (System Tray)", variable=self.var_background).pack(side=tk.RIGHT, anchor=tk.E)
-        
-        btn_start = ttk.Button(main_frame, text="Initialize Alert Stream Monitor", command=self._on_confirm)
-        btn_start.pack(side=tk.BOTTOM, fill=tk.X, ipady=8, pady=(10, 0))
+
+    def _on_scroll_content_configure(self, event=None):
+        self.scroll_canvas.configure(scrollregion=self.scroll_canvas.bbox("all"))
+
+    def _on_scroll_canvas_configure(self, event):
+        # Keep the scrollable content the same width as the visible canvas.
+        self.scroll_canvas.itemconfig(self._scroll_window_id, width=event.width)
+
+    def _on_config_mousewheel(self, event):
+        # Only scroll when the pointer is inside the scrollable body.
+        widget = self.winfo_containing(event.x_root, event.y_root)
+        while widget is not None:
+            if widget is self.scroll_canvas:
+                delta = event.delta
+                if delta == 0:
+                    return "break"
+                steps = int(-delta / 120)
+                if steps == 0:
+                    steps = -1 if delta > 0 else 1
+                self.scroll_canvas.yview_scroll(steps, "units")
+                return "break"
+            widget = getattr(widget, "master", None)
 
     def _preview_voice_configuration(self):
         try:
