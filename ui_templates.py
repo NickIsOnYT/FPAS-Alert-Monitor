@@ -316,7 +316,10 @@ class SettingsMenuWindow(tk.Tk):
                 "-a", str(volume),
                 test_script
             ]
-            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            )
             
         except Exception as e:
             messagebox.showwarning("Audio Preview Error", f"Could not test audio: {e}")

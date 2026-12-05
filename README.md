@@ -6,7 +6,7 @@ Monitor alerts like it was on your tv
 - Req [Python 3.14.10](https://www.python.org/downloads/release/python-31410/)
 - Req [eSpeak](https://github.com/espeak-ng/espeak-ng/releases) (install in default location)
 - Run `pip install -r requirements.txt`
-- Run `python alert_monitor.py`
+- Run `python alert_monitor.py` (or double-click `run.bat`)
 
 
 ## Config
@@ -22,4 +22,5 @@ Monitor alerts like it was on your tv
 
 ### Window and tray icon:
 - `Logo.ico` and `Logo.png` are used for application windows and the system tray icon.
-- Enable **Run in Background (System Tray)** in the settings to show the tray icon. Right-click it and select **Exit** to stop the monitor.
+- Enable **Run in Background (System Tray)** in the settings to show the tray icon. When you click **Initialize Alert Stream Monitor**, the launcher terminal closes and the monitor restarts without a console, so it only runs from the tray.
+- Right-click the tray icon to **Show/Hide Debug Log** (opens or closes an in-app log window) or **Exit** to stop the monitor. Output is stored in `alert_monitor.log`.

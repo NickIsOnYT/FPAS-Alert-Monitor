@@ -2,6 +2,7 @@ import time
 import json
 import os
 import re
+import sys
 import requests
 import threading
 import subprocess
@@ -10,11 +11,9 @@ from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from geopy.distance import distance
 
-# 100% Offline Machine Translation Engines
-import argostranslate.package
-import argostranslate.translate
+# 100% Offline Machine Translation Engines (imported lazily when translation is enabled)
 
-from ui_templates import trigger_visual_alert, load_settings, SettingsMenuWindow
+from ui_templates import trigger_visual_alert, load_settings, SettingsMenuWindow, set_window_icon
 
 CONFIG = {}
 API_BASE_URL = "https://alerts.kde.org"
@@ -33,10 +32,260 @@ monitor_stop_event = threading.Event()
 offline_translator = None
 translator_cache = {}
 
+LOG_FILE = os.path.join(SCRIPT_DIR, "alert_monitor.log")
+_log_lock = threading.Lock()
+_log_file_handle = None
+
+class _TeeStream:
+    """Mirror print output to the original stream (if any) and the log file."""
+    encoding = "utf-8"
+    errors = "replace"
+
+    def __init__(self, file_handle, original=None):
+        self._file_handle = file_handle
+        self._original = original
+
+    def write(self, data):
+        if not data:
+            return 0
+        with _log_lock:
+            if self._original is not None:
+                try:
+                    self._original.write(data)
+                except Exception:
+                    pass
+            try:
+                self._file_handle.write(data)
+                self._file_handle.flush()
+            except Exception:
+                pass
+        return len(data)
+
+    def flush(self):
+        with _log_lock:
+            for stream in (self._original, self._file_handle):
+                if stream is not None:
+                    try:
+                        stream.flush()
+                    except Exception:
+                        pass
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        if self._original is not None:
+            return self._original.fileno()
+        raise OSError("Log stream has no file descriptor")
+
+def setup_logging():
+    """Capture all print output in a log file that the tray terminal viewer tails."""
+    global _log_file_handle
+    if _log_file_handle is not None:
+        return
+    try:
+        _log_file_handle = open(LOG_FILE, "w", encoding="utf-8-sig", buffering=1)
+    except Exception:
+        return
+    sys.stdout = _TeeStream(_log_file_handle, sys.stdout)
+    sys.stderr = _TeeStream(_log_file_handle, sys.stderr)
+
+def has_attached_console():
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.kernel32.GetConsoleWindow())
+    except Exception:
+        return False
+
+def tray_available():
+    """Check that the tray dependencies and icon are present before relaunching."""
+    try:
+        import pystray  # noqa: F401
+        from PIL import Image  # noqa: F401
+    except Exception:
+        return False
+    return os.path.exists(os.path.join(SCRIPT_DIR, "Logo.png"))
+
+def show_error_dialog(message):
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(
+                None, message, "FPAS Alert Monitor", 0x00000010
+            )
+            return
+        except Exception:
+            pass
+    print(f"[-] {message}")
+
+def relaunch_in_tray_mode():
+    """Start a console-free pythonw copy so the original terminal can close."""
+    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    if not os.path.exists(pythonw):
+        return False
+
+    creationflags = 0
+    if os.name == "nt":
+        creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+
+    try:
+        subprocess.Popen(
+            [pythonw, os.path.abspath(__file__), "--tray"],
+            cwd=SCRIPT_DIR,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+            close_fds=True,
+        )
+        return True
+    except Exception as e:
+        print(f"[-] Could not relaunch in tray mode: {e}")
+        return False
+
+_debug_viewer = None
+_debug_viewer_lock = threading.Lock()
+
+def is_debug_window_open():
+    with _debug_viewer_lock:
+        viewer = _debug_viewer
+    return viewer is not None and viewer.poll() is None
+
+def show_debug_window():
+    global _debug_viewer
+    with _debug_viewer_lock:
+        if _debug_viewer is not None and _debug_viewer.poll() is None:
+            return
+
+        if os.name == "nt":
+            executable = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+            if not os.path.exists(executable):
+                executable = sys.executable
+            creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            executable = sys.executable
+            creationflags = 0
+
+        try:
+            _debug_viewer = subprocess.Popen(
+                [executable, os.path.abspath(__file__), "--log-viewer"],
+                cwd=SCRIPT_DIR,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+                close_fds=True,
+            )
+            print("[*] Debug log window opened.")
+        except Exception as e:
+            print(f"[-] Could not open the debug log window: {e}")
+
+def hide_debug_window():
+    global _debug_viewer
+    with _debug_viewer_lock:
+        viewer = _debug_viewer
+        _debug_viewer = None
+    if viewer is not None and viewer.poll() is None:
+        try:
+            viewer.terminate()
+            viewer.wait(timeout=3)
+        except Exception:
+            try:
+                viewer.kill()
+            except Exception:
+                pass
+        print("[*] Debug log window closed.")
+
+def toggle_debug_window():
+    if is_debug_window_open():
+        hide_debug_window()
+    else:
+        show_debug_window()
+
+def run_log_viewer():
+    """Standalone debug log window used by the tray's log option."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    root = tk.Tk()
+    set_window_icon(root)
+    root.title("FPAS Alert Monitor - Debug Log")
+    root.geometry("820x500")
+    root.minsize(480, 260)
+    root.configure(bg="#0c0c0f")
+
+    header = tk.Frame(root, bg="#18181c")
+    header.pack(fill=tk.X)
+
+    tk.Label(
+        header, text="DEBUG LOG", font=("Consolas", 10, "bold"),
+        fg="#8ecbff", bg="#18181c"
+    ).pack(side=tk.LEFT, padx=(10, 6), pady=6)
+    tk.Label(
+        header, text=LOG_FILE, font=("Consolas", 8),
+        fg="#8a8a92", bg="#18181c"
+    ).pack(side=tk.LEFT, pady=6)
+    tk.Button(
+        header, text="Hide", command=root.destroy,
+        font=("Arial", 9, "bold"), fg="#ffffff", bg="#2d2d34",
+        activebackground="#3f3f46", activeforeground="#ffffff",
+        relief=tk.FLAT, padx=10, pady=2, bd=0, highlightthickness=0
+    ).pack(side=tk.RIGHT, padx=8, pady=4)
+
+    body = tk.Frame(root, bg="#0c0c0f")
+    body.pack(fill=tk.BOTH, expand=True)
+
+    text = tk.Text(
+        body, bg="#0c0c0f", fg="#d6d6da", insertbackground="#d6d6da",
+        selectbackground="#264f78", selectforeground="#ffffff",
+        font=("Consolas", 10), relief=tk.FLAT, bd=0,
+        wrap=tk.WORD, state=tk.DISABLED
+    )
+    scrollbar = ttk.Scrollbar(body, orient=tk.VERTICAL, command=text.yview)
+    text.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+    text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+    last_size = {"value": -1}
+
+    def refresh():
+        try:
+            size = os.path.getsize(LOG_FILE)
+        except OSError:
+            size = -1
+
+        if size != last_size["value"]:
+            try:
+                with open(LOG_FILE, "r", encoding="utf-8-sig", errors="replace") as f:
+                    content = f.read()
+
+                at_bottom = text.yview()[1] >= 0.999
+                position = text.yview()[0]
+                text.configure(state=tk.NORMAL)
+                text.delete("1.0", tk.END)
+                text.insert(tk.END, content)
+                text.configure(state=tk.DISABLED)
+                if at_bottom:
+                    text.see(tk.END)
+                else:
+                    text.yview_moveto(position)
+                last_size["value"] = size
+            except Exception:
+                pass
+
+        root.after(400, refresh)
+
+    refresh()
+    root.mainloop()
+
 def init_offline_translation(from_code="ja", to_code="en"):
     global offline_translator
     print(f"[*] Initializing local offline translator [{from_code} -> {to_code}]...")
     try:
+        import argostranslate.package
+        import argostranslate.translate
         installed_languages = argostranslate.translate.get_installed_languages()
         from_lang = list(filter(lambda x: x.code == from_code, installed_languages))
         to_lang = list(filter(lambda x: x.code == to_code, installed_languages))
@@ -76,6 +325,8 @@ def get_local_translator(from_code, to_code="en"):
     if key in translator_cache:
         return translator_cache[key]
     try:
+        import argostranslate.package
+        import argostranslate.translate
         installed_languages = argostranslate.translate.get_installed_languages()
         from_lang = next((lang for lang in installed_languages if lang.code == from_code), None)
         to_lang = next((lang for lang in installed_languages if lang.code == to_code), None)
@@ -160,6 +411,10 @@ def run_direct_espeak_ng(alert_list):
                 espeak_executable = path
                 break
 
+    # When running under pythonw there is no console to inherit; without this
+    # flag Windows would create a new console window for eSpeak.
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
     for idx, alert in enumerate(alert_list):
         raw_lang = alert.get("language", fallback_lang).split("-")[0].lower()
         
@@ -204,10 +459,10 @@ def run_direct_espeak_ng(alert_list):
                 "-a", str(volume),
                 script
             ]
-            completed = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            completed = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creationflags)
             if completed.returncode != 0 and raw_lang == "uk" and current_voice != "uk":
                 fallback_cmd = [espeak_executable, "-v", "uk", "-s", str(rate), "-p", str(pitch), "-a", str(volume), script]
-                subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creationflags)
             time.sleep(0.5)
         except FileNotFoundError:
             print(f"    [-] Execution Error: '{espeak_executable}' was not found.")
@@ -437,15 +692,30 @@ def check_for_alerts(bbox, seen_alerts):
 
 def main():
     global CONFIG, monitor_running
-    print("=== FOSS Public Alert Server Monitor ===")
-    menu = SettingsMenuWindow()
-    menu.mainloop()
-    if not menu.confirmed_start: return
+    if "--log-viewer" in sys.argv:
+        run_log_viewer()
+        return
+
+    # The --tray flag is used by the console-free pythonw copy launched below.
+    if "--tray" not in sys.argv:
+        menu = SettingsMenuWindow()
+        menu.mainloop()
+        if not menu.confirmed_start: return
+
     CONFIG = load_settings()
     check_audio_file()
-    
-    if CONFIG.get("TRANSLATE_TEXT_TO_ENGLISH") or CONFIG.get("TRANSLATE_TTS_TO_ENGLISH"):
-        init_offline_translation("ja", "en")
+
+    # In tray mode, relaunch without a console so the original terminal window
+    # closes instead of lingering in the taskbar.
+    if (CONFIG.get("RUN_IN_BACKGROUND", False)
+            and "--tray" not in sys.argv
+            and has_attached_console()
+            and tray_available()):
+        if relaunch_in_tray_mode():
+            return
+
+    setup_logging()
+    print("=== FOSS Public Alert Server Monitor ===")
 
     tray_icon = None
     if CONFIG.get("RUN_IN_BACKGROUND", False):
@@ -467,17 +737,31 @@ def main():
                         window_instance.after(0, window_instance.destroy)
                     except Exception as e:
                         print(f"[-] Could not close the active alert window: {e}")
+                hide_debug_window()
                 icon.stop()
+
+            def toggle_terminal(icon, item):
+                toggle_debug_window()
 
             tray_icon = pystray.Icon(
                 "FPAS Alert Monitor",
                 icon_image,
                 "FPAS Alert Monitor",
-                menu=pystray.Menu(pystray.MenuItem("Exit", stop_monitor))
+                menu=pystray.Menu(
+                    pystray.MenuItem("Show/Hide Debug Log", toggle_terminal, visible=(os.name == "nt")),
+                    pystray.MenuItem("Exit", stop_monitor)
+                )
             )
             threading.Thread(target=tray_icon.run, daemon=True).start()
+            print("[*] System tray icon active.")
         except Exception as e:
             print(f"[-] System tray unavailable: {e}")
+            if "--tray" in sys.argv:
+                show_error_dialog(f"System tray unavailable:\n{e}")
+                return
+
+    if CONFIG.get("TRANSLATE_TEXT_TO_ENGLISH") or CONFIG.get("TRANSLATE_TTS_TO_ENGLISH"):
+        init_offline_translation("ja", "en")
     
     seen_alerts = {} if CONFIG["TEST_MODE"] else load_seen_alerts()
     bbox = calculate_bounding_box(CONFIG["HOME_LAT"], CONFIG["HOME_LON"], CONFIG["MONITOR_RADIUS_KM"])
