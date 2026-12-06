@@ -248,15 +248,16 @@ def run_log_viewer():
     scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
     text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-    last_size = {"value": -1}
+    last_state = {"value": None}
 
     def refresh():
         try:
-            size = os.path.getsize(LOG_FILE)
+            stat = os.stat(LOG_FILE)
+            state = (stat.st_size, stat.st_mtime_ns)
         except OSError:
-            size = -1
+            state = None
 
-        if size != last_size["value"]:
+        if state != last_state["value"]:
             try:
                 with open(LOG_FILE, "r", encoding="utf-8-sig", errors="replace") as f:
                     content = f.read()
@@ -271,7 +272,7 @@ def run_log_viewer():
                     text.see(tk.END)
                 else:
                     text.yview_moveto(position)
-                last_size["value"] = size
+                last_state["value"] = state
             except Exception:
                 pass
 
@@ -740,7 +741,7 @@ def main():
                 hide_debug_window()
                 icon.stop()
 
-            def toggle_terminal(icon, item):
+            def toggle_debug_log(icon, item):
                 toggle_debug_window()
 
             tray_icon = pystray.Icon(
@@ -748,7 +749,7 @@ def main():
                 icon_image,
                 "FPAS Alert Monitor",
                 menu=pystray.Menu(
-                    pystray.MenuItem("Show/Hide Debug Log", toggle_terminal, visible=(os.name == "nt")),
+                    pystray.MenuItem("Show/Hide Debug Log", toggle_debug_log),
                     pystray.MenuItem("Exit", stop_monitor)
                 )
             )
