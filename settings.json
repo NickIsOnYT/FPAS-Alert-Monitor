@@ -1,7 +1,7 @@
 {
     "HOME_LAT": 40.7128,
     "HOME_LON": -74.006,
-    "MONITOR_RADIUS_KM": 50.0,
+    "MONITOR_RADIUS_KM": 1.5,
     "CHECK_INTERVAL_SEC": 60,
     "UI_TEMPLATE": "Black",
     "FLIP_INTERVAL_SEC": 12,
