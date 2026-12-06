@@ -12,3 +12,4 @@
 - Add a button in the config to clear the alert_monitor.log and the seen_alerts.json files
 - Auto clear the alert_monitor.log file every time the program launches or every 24h the program is on for (to prevent the log file from becoming huge)
 - Add a log message when no alerts are found when refreshing
+- Add an auto-close alert window (s) option in the config (0 = do not auto-close)
