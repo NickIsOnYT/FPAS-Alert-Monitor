@@ -12,7 +12,7 @@
     "TTS_RATE": 150,
     "TTS_VOLUME": 1.0,
     "AUTO_CLOSE_SEC": 0,
-    "TEST_MODE": true,
+    "TEST_MODE": false,
     "TEST_START_DELAY_SEC": 3,
     "TTS_ENGINE": "WinRT",
     "DEFAULT_ESPEAK_LANG": "en",
