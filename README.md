@@ -12,7 +12,7 @@ Monitor alerts like it's your TV.
 ## Config
 
 ### Custom alert tone:
-- Place an audio file (WAV only) in the same folder as the script, then enter its file name (do not remove the .wav) or rename the file to `alert_tone`.
+- Place an audio file (WAV only) in the same folder as the script, then use the file picker to select it.
 
 ### Location:
 - Look and click the desired location on [this site](https://www.gps-coordinates.net/).
@@ -21,4 +21,4 @@ Monitor alerts like it's your TV.
 
 ### Tray icon:
 - Enable `Run in Background (System Tray)` in the settings to only show the tray icon.
-- Right-clicking on the tray icon allows you to quit the program and open/hide a custom log window.
+- Right-clicking on the tray icon allows you to quit the program, open/hide a custom log window, and toggle always on top.
