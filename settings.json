@@ -8,6 +8,7 @@
     "PLAY_ALERT_TONE": true,
     "ENABLE_TTS": true,
     "ALERT_TONE_PATH": "alert_tone.wav",
+    "ALERT_TONE_VOLUME": 1.0,
     "TTS_VOICE_INDEX": 0,
     "TTS_RATE": 150,
     "TTS_VOLUME": 1.0,
@@ -21,7 +22,9 @@
     "TRANSLATE_TTS_TO_ENGLISH": false,
     "TRANSLATE_TEXT_TO_ENGLISH": false,
     "RUN_IN_BACKGROUND": false,
+    "ALWAYS_ON_TOP": false,
     "MIN_ALERT_SEVERITY": "Unknown",
     "MAX_ALERT_SEVERITY": "Extreme",
+    "ENABLE_ALERT_FILTERS": false,
     "ALERT_KEYWORDS": ""
 }

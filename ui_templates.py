@@ -3,12 +3,25 @@ import json
 import tkinter as tk
 from tkinter import ttk
 from tkinter import messagebox
+from tkinter import filedialog
 import subprocess
+import webbrowser
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_FILE = os.path.join(SCRIPT_DIR, "settings.json")
+LOG_FILE = os.path.join(SCRIPT_DIR, "alert_monitor.log")
+SEEN_ALERTS_FILE = os.path.join(SCRIPT_DIR, "seen_alerts.json")
 ICON_ICO = os.path.join(SCRIPT_DIR, "Logo.ico")
 ICON_PNG = os.path.join(SCRIPT_DIR, "Logo.png")
+COORDINATES_URL = "https://www.gps-coordinates.net/"
+
+TEMPLATE_ALIASES = {
+    "US EAS": "Preset 1",
+    "Canada Alert Ready": "Preset 1",
+    "Japan J-ALERT": "Preset 2",
+    "Japan J-Alert": "Preset 2",
+}
+VALID_TEMPLATES = ["Preset 1", "Preset 2", "Red", "Amber", "Gray", "Blue", "Black"]
 
 def set_window_icon(window):
     if os.name == "nt" and os.path.isfile(ICON_ICO):
@@ -17,16 +30,51 @@ def set_window_icon(window):
         window._icon_image = tk.PhotoImage(file=ICON_PNG)
         window.iconphoto(True, window._icon_image)
 
+def apply_dark_titlebar(window):
+    """Ask Windows to render the native title bar using its dark theme."""
+    if os.name != "nt":
+        return
+
+    def apply():
+        try:
+            if not window.winfo_exists():
+                return
+            import ctypes
+            window.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
+            if not hwnd:
+                hwnd = window.winfo_id()
+            enabled = ctypes.c_int(1)
+            # 20 is the modern attribute; 19 works on older Windows 10 builds.
+            for attribute in (20, 19):
+                result = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, attribute, ctypes.byref(enabled), ctypes.sizeof(enabled)
+                )
+                if result == 0:
+                    break
+        except Exception:
+            pass
+
+    try:
+        window.after(30, apply)
+    except Exception:
+        pass
+
+def normalize_template_name(name):
+    name = TEMPLATE_ALIASES.get(name, name)
+    return name if name in VALID_TEMPLATES else VALID_TEMPLATES[0]
+
 DEFAULT_SETTINGS = {
     "HOME_LAT": 40.7128,
     "HOME_LON": -74.0060,
     "MONITOR_RADIUS_KM": 50.0,
     "CHECK_INTERVAL_SEC": 60,
-    "UI_TEMPLATE": "US EAS",
+    "UI_TEMPLATE": "Preset 1",
     "FLIP_INTERVAL_SEC": 7,
     "PLAY_ALERT_TONE": True,
     "ENABLE_TTS": True,
     "ALERT_TONE_PATH": "alert_tone.wav",
+    "ALERT_TONE_VOLUME": 1.0,
     "DEFAULT_ESPEAK_LANG": "en",
     "TTS_VARIANT": "+m3",
     "TTS_PITCH": 50,
@@ -38,8 +86,10 @@ DEFAULT_SETTINGS = {
     "TRANSLATE_TTS_TO_ENGLISH": False,
     "TRANSLATE_TEXT_TO_ENGLISH": False,
     "RUN_IN_BACKGROUND": False,
+    "ALWAYS_ON_TOP": False,
     "MIN_ALERT_SEVERITY": "Unknown",
     "MAX_ALERT_SEVERITY": "Extreme",
+    "ENABLE_ALERT_FILTERS": True,
     "ALERT_KEYWORDS": ""
 }
 
@@ -51,9 +101,10 @@ def load_settings():
                 for k, v in DEFAULT_SETTINGS.items():
                     if k not in loaded:
                         loaded[k] = v
+                loaded["UI_TEMPLATE"] = normalize_template_name(loaded.get("UI_TEMPLATE"))
                 return loaded
-        except Exception: return DEFAULT_SETTINGS
-    return DEFAULT_SETTINGS
+        except Exception: return dict(DEFAULT_SETTINGS)
+    return dict(DEFAULT_SETTINGS)
 
 def save_settings(settings_dict):
     try:
@@ -95,8 +146,11 @@ class SettingsMenuWindow(tk.Tk):
         self.style.configure("TCombobox", fieldbackground="#252529", background="#252529", foreground="#ffffff", arrowcolor="#ffffff", bordercolor="#2d2d34")
         self.style.map("TCombobox", fieldbackground=[("readonly", "#252529")], foreground=[("readonly", "#ffffff")])
         self.style.configure("TButton", background="#2d2d34", foreground="#ffffff", bordercolor="#3f3f46", font=("Arial", 10, "bold"))
+        self.style.configure("TScale", background="#18181c", troughcolor="#2d2d34")
+        self.style.configure("TSeparator", background="#2d2d34")
         
         self._build_ui()
+        apply_dark_titlebar(self)
 
     def _build_ui(self):
         main_frame = ttk.Frame(self, padding="15")
@@ -127,6 +181,8 @@ class SettingsMenuWindow(tk.Tk):
         scroll_content.bind("<Configure>", self._on_scroll_content_configure)
         self.scroll_canvas.bind("<Configure>", self._on_scroll_canvas_configure)
         self.bind("<MouseWheel>", self._on_config_mousewheel)
+        self.bind("<Button-4>", self._on_config_mousewheel)
+        self.bind("<Button-5>", self._on_config_mousewheel)
 
         title_lbl = ttk.Label(scroll_content, text="FOSSWARN Alert Monitor Setup", font=("Arial", 14, "bold"), foreground="#ffffff")
         title_lbl.pack(pady=(0, 10))
@@ -148,12 +204,20 @@ class SettingsMenuWindow(tk.Tk):
         self.ent_radius = ttk.Entry(coord_frame, width=10)
         self.ent_radius.insert(0, str(self.settings["MONITOR_RADIUS_KM"]))
         self.ent_radius.grid(row=1, column=1, padx=5, pady=4)
+
+        ttk.Button(coord_frame, text="Find Coordinates", command=self._open_coordinate_finder).grid(
+            row=1, column=2, columnspan=2, sticky="ew", padx=5, pady=4
+        )
+        ttk.Label(
+            coord_frame, text="Recommended radius: 1 km - 1.5 km",
+            font=("Arial", 8), foreground="#8a8a92"
+        ).grid(row=2, column=0, columnspan=4, sticky=tk.W, padx=5, pady=(0, 2))
         
         ui_frame = ttk.LabelFrame(scroll_content, text=" Interface Presentation Options ", padding="10")
         ui_frame.pack(fill=tk.X, pady=4)
         
         ttk.Label(ui_frame, text="Theme Template:").grid(row=0, column=0, sticky=tk.W, padx=5, pady=4)
-        self.combo_template = ttk.Combobox(ui_frame, values=["US EAS", "Canada Alert Ready", "Japan J-ALERT", "Red", "Amber", "Gray", "Blue", "Black"], width=20, state="readonly")
+        self.combo_template = ttk.Combobox(ui_frame, values=VALID_TEMPLATES, width=20, state="readonly")
         self.combo_template.set(self.settings["UI_TEMPLATE"])
         self.combo_template.grid(row=0, column=1, padx=5, pady=4)
         
@@ -171,9 +235,20 @@ class SettingsMenuWindow(tk.Tk):
         self.ent_interval = ttk.Entry(ui_frame, width=8)
         self.ent_interval.insert(0, str(self.settings["CHECK_INTERVAL_SEC"]))
         self.ent_interval.grid(row=1, column=3, padx=5, pady=4)
+
+        self.var_topmost = tk.BooleanVar(value=bool(self.settings.get("ALWAYS_ON_TOP", False)))
+        ttk.Checkbutton(
+            ui_frame, text="Always Keep Alert Window On Top", variable=self.var_topmost
+        ).grid(row=2, column=0, columnspan=4, sticky=tk.W, padx=5, pady=(4, 2))
+        ttk.Label(
+            ui_frame, text="Auto Close: 0 keeps the alert window open until dismissed.",
+            font=("Arial", 8), foreground="#8a8a92"
+        ).grid(row=3, column=0, columnspan=4, sticky=tk.W, padx=5, pady=(0, 2))
         
         audio_frame = ttk.LabelFrame(scroll_content, text=" Audio Tone & Direct eSpeak NG Configuration ", padding="10")
         audio_frame.pack(fill=tk.X, pady=4)
+        audio_frame.columnconfigure(1, weight=1)
+        audio_frame.columnconfigure(2, weight=1)
         
         self.var_tone = tk.BooleanVar(value=self.settings["PLAY_ALERT_TONE"])
         ttk.Checkbutton(audio_frame, text="Play Notification Siren Chime", variable=self.var_tone).grid(row=0, column=0, columnspan=2, sticky=tk.W, padx=5, pady=2)
@@ -181,20 +256,15 @@ class SettingsMenuWindow(tk.Tk):
         self.var_tts = tk.BooleanVar(value=self.settings.get("ENABLE_TTS", True))
         ttk.Checkbutton(audio_frame, text="Enable Speech Output Pipeline", variable=self.var_tts).grid(row=0, column=2, columnspan=2, sticky=tk.W, padx=5, pady=2)
 
-        self.var_translate_tts = tk.BooleanVar(value=self.settings.get("TRANSLATE_TTS_TO_ENGLISH", False))
-        ttk.Checkbutton(audio_frame, text="Translate All Alert TTS to English", variable=self.var_translate_tts).grid(row=5, column=0, columnspan=2, sticky=tk.W, padx=5, pady=2)
-
-        self.var_translate_text = tk.BooleanVar(value=self.settings.get("TRANSLATE_TEXT_TO_ENGLISH", False))
-        ttk.Checkbutton(audio_frame, text="Translate All Alert Text to English", variable=self.var_translate_text).grid(row=5, column=2, columnspan=2, sticky=tk.W, padx=5, pady=2)
-        
         ttk.Label(audio_frame, text="Siren Path:").grid(row=1, column=0, sticky=tk.W, padx=5, pady=4)
         self.ent_tone_path = ttk.Entry(audio_frame, width=16)
         self.ent_tone_path.insert(0, self.settings["ALERT_TONE_PATH"])
-        self.ent_tone_path.grid(row=1, column=1, padx=5, pady=4)
-        
-        ttk.Label(audio_frame, text="Default Voice:").grid(row=1, column=2, sticky=tk.W, padx=5, pady=4)
+        self.ent_tone_path.grid(row=1, column=1, columnspan=2, sticky="ew", padx=5, pady=4)
+        ttk.Button(audio_frame, text="Browse...", command=self._browse_alert_tone).grid(row=1, column=3, sticky="ew", padx=5, pady=4)
+
+        ttk.Label(audio_frame, text="Default Voice:").grid(row=2, column=0, sticky=tk.W, padx=5, pady=4)
         self.combo_voice = ttk.Combobox(audio_frame, values=["en (English)", "ja (Japanese)", "uk (Ukrainian)", "es (Spanish)", "de (German)", "fr (French)"], width=16, state="readonly")
-        self.combo_voice.grid(row=1, column=3, padx=5, pady=4)
+        self.combo_voice.grid(row=2, column=1, padx=5, pady=4)
         
         saved_lang = self.settings.get("DEFAULT_ESPEAK_LANG", "en")
         matched = False
@@ -205,47 +275,92 @@ class SettingsMenuWindow(tk.Tk):
                 break
         if not matched: self.combo_voice.current(0)
         
-        ttk.Label(audio_frame, text="Voice Variant:").grid(row=2, column=0, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Voice Variant:").grid(row=2, column=2, sticky=tk.W, padx=5, pady=4)
         self.combo_variant = ttk.Combobox(audio_frame, values=["+m1 (Male 1)", "+m3 (Male 3)", "+m7 (Male 7)", "+f1 (Female 1)", "+f2 (Female 2)"], width=16, state="readonly")
         self.combo_variant.set(self.settings.get("TTS_VARIANT", "+m3"))
-        self.combo_variant.grid(row=2, column=1, padx=5, pady=4)
+        self.combo_variant.grid(row=2, column=3, padx=5, pady=4)
 
-        ttk.Label(audio_frame, text="Engine Pitch (1-99):").grid(row=2, column=2, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Engine Pitch (1-99):").grid(row=3, column=0, sticky=tk.W, padx=5, pady=4)
         self.ent_pitch = ttk.Entry(audio_frame, width=10)
         self.ent_pitch.insert(0, str(self.settings.get("TTS_PITCH", 50)))
-        self.ent_pitch.grid(row=2, column=3, padx=5, pady=4)
+        self.ent_pitch.grid(row=3, column=1, padx=5, pady=4)
 
-        ttk.Label(audio_frame, text="Speech Rate:").grid(row=3, column=0, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(audio_frame, text="Speech Rate:").grid(row=3, column=2, sticky=tk.W, padx=5, pady=4)
         self.ent_rate = ttk.Entry(audio_frame, width=10)
         self.ent_rate.insert(0, str(self.settings["TTS_RATE"]))
-        self.ent_rate.grid(row=3, column=1, padx=5, pady=4)
+        self.ent_rate.grid(row=3, column=3, padx=5, pady=4)
 
-        ttk.Label(audio_frame, text="Volume Multiplier:").grid(row=3, column=2, sticky=tk.W, padx=5, pady=4)
-        self.ent_vol = ttk.Entry(audio_frame, width=10)
-        self.ent_vol.insert(0, str(self.settings["TTS_VOLUME"]))
-        self.ent_vol.grid(row=3, column=3, padx=5, pady=4)
+        ttk.Label(audio_frame, text="eSpeak Volume:").grid(row=4, column=0, sticky=tk.W, padx=5, pady=4)
+        self.var_tts_volume = tk.DoubleVar(value=max(0.0, min(1.0, float(self.settings.get("TTS_VOLUME", 1.0)))) * 100.0)
+        self.lbl_tts_volume = ttk.Label(audio_frame, text=f"{self.var_tts_volume.get():.0f}%", width=5)
+        self.lbl_tts_volume.grid(row=4, column=3, sticky=tk.E, padx=5)
+        self.var_tts_volume.trace_add("write", lambda *_: self._update_volume_label(self.lbl_tts_volume, self.var_tts_volume))
+        ttk.Scale(
+            audio_frame, from_=0, to=100, orient=tk.HORIZONTAL, variable=self.var_tts_volume
+        ).grid(row=4, column=1, columnspan=2, sticky="ew", padx=5, pady=4)
 
-        btn_test_audio = ttk.Button(audio_frame, text="🔊 Test Audio Tuning", command=self._preview_voice_configuration)
-        btn_test_audio.grid(row=4, column=0, columnspan=4, sticky="ew", padx=5, pady=(8, 2))
+        ttk.Label(audio_frame, text="Alert Tone Volume:").grid(row=5, column=0, sticky=tk.W, padx=5, pady=4)
+        self.var_tone_volume = tk.DoubleVar(value=max(0.0, min(1.0, float(self.settings.get("ALERT_TONE_VOLUME", 1.0)))) * 100.0)
+        self.lbl_tone_volume = ttk.Label(audio_frame, text=f"{self.var_tone_volume.get():.0f}%", width=5)
+        self.lbl_tone_volume.grid(row=5, column=3, sticky=tk.E, padx=5)
+        self.var_tone_volume.trace_add("write", lambda *_: self._update_volume_label(self.lbl_tone_volume, self.var_tone_volume))
+        ttk.Scale(
+            audio_frame, from_=0, to=100, orient=tk.HORIZONTAL, variable=self.var_tone_volume
+        ).grid(row=5, column=1, columnspan=2, sticky="ew", padx=5, pady=4)
+
+        self.var_translate_tts = tk.BooleanVar(value=self.settings.get("TRANSLATE_TTS_TO_ENGLISH", False))
+        ttk.Checkbutton(audio_frame, text="Translate All Alert TTS to English", variable=self.var_translate_tts).grid(row=6, column=0, columnspan=2, sticky=tk.W, padx=5, pady=2)
+
+        self.var_translate_text = tk.BooleanVar(value=self.settings.get("TRANSLATE_TEXT_TO_ENGLISH", False))
+        ttk.Checkbutton(audio_frame, text="Translate All Alert Text to English", variable=self.var_translate_text).grid(row=6, column=2, columnspan=2, sticky=tk.W, padx=5, pady=2)
+
+        audio_buttons = ttk.Frame(audio_frame)
+        audio_buttons.grid(row=7, column=0, columnspan=4, sticky="ew", padx=5, pady=(8, 2))
+        audio_buttons.columnconfigure(0, weight=1)
+        audio_buttons.columnconfigure(1, weight=1)
+        ttk.Button(
+            audio_buttons, text="🔊 Test Audio Tuning", command=self._preview_voice_configuration
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        ttk.Button(
+            audio_buttons, text="🔔 Test Alert Tone", command=self._preview_alert_tone
+        ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
         filter_frame = ttk.LabelFrame(scroll_content, text=" Popup Alert Filters ", padding="10")
         filter_frame.pack(fill=tk.X, pady=4)
 
         severity_names = ["Unknown", "Minor", "Moderate", "Severe", "Extreme"]
-        ttk.Label(filter_frame, text="Minimum Severity:").grid(row=0, column=0, sticky=tk.W, padx=5, pady=4)
+        self.var_filters = tk.BooleanVar(value=bool(self.settings.get("ENABLE_ALERT_FILTERS", True)))
+        ttk.Checkbutton(
+            filter_frame, text="Enable Alert Filters", variable=self.var_filters,
+            command=self._update_filter_controls
+        ).grid(row=0, column=0, columnspan=4, sticky=tk.W, padx=5, pady=(2, 6))
+
+        ttk.Label(filter_frame, text="Minimum Severity:").grid(row=1, column=0, sticky=tk.W, padx=5, pady=4)
         self.combo_min_severity = ttk.Combobox(filter_frame, values=severity_names, width=12, state="readonly")
         self.combo_min_severity.set(self.settings.get("MIN_ALERT_SEVERITY", "Unknown"))
-        self.combo_min_severity.grid(row=0, column=1, padx=5, pady=4)
+        self.combo_min_severity.grid(row=1, column=1, padx=5, pady=4)
 
-        ttk.Label(filter_frame, text="Maximum Severity:").grid(row=0, column=2, sticky=tk.W, padx=5, pady=4)
+        ttk.Label(filter_frame, text="Maximum Severity:").grid(row=1, column=2, sticky=tk.W, padx=5, pady=4)
         self.combo_max_severity = ttk.Combobox(filter_frame, values=severity_names, width=12, state="readonly")
         self.combo_max_severity.set(self.settings.get("MAX_ALERT_SEVERITY", "Extreme"))
-        self.combo_max_severity.grid(row=0, column=3, padx=5, pady=4)
+        self.combo_max_severity.grid(row=1, column=3, padx=5, pady=4)
 
-        ttk.Label(filter_frame, text="Title / Description / Location Keywords:").grid(row=1, column=0, columnspan=2, sticky=tk.W, padx=5, pady=(6, 2))
+        ttk.Label(filter_frame, text="Title / Description / Location Keywords:").grid(row=2, column=0, columnspan=2, sticky=tk.W, padx=5, pady=(6, 2))
         self.ent_keywords = ttk.Entry(filter_frame, width=54)
         self.ent_keywords.insert(0, self.settings.get("ALERT_KEYWORDS", ""))
-        self.ent_keywords.grid(row=2, column=0, columnspan=4, sticky="ew", padx=5, pady=4)
+        self.ent_keywords.grid(row=3, column=0, columnspan=4, sticky="ew", padx=5, pady=4)
+        self._update_filter_controls()
+
+        maintenance_frame = ttk.LabelFrame(scroll_content, text=" Maintenance ", padding="10")
+        maintenance_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(
+            maintenance_frame,
+            text="Clears alert_monitor.log and seen_alerts.json. Use this to remove history and reset the debug log."
+        ).pack(anchor=tk.W, padx=5)
+        ttk.Button(
+            maintenance_frame, text="Clear Log and Alert History",
+            command=self._clear_data_files
+        ).pack(fill=tk.X, padx=5, pady=(6, 2))
         
         debug_frame = ttk.Frame(scroll_content, padding="5")
         debug_frame.pack(fill=tk.X, pady=4)
@@ -256,6 +371,12 @@ class SettingsMenuWindow(tk.Tk):
         self.var_background = tk.BooleanVar(value=self.settings.get("RUN_IN_BACKGROUND", False))
         ttk.Checkbutton(debug_frame, text="Run in Background (System Tray)", variable=self.var_background).pack(side=tk.RIGHT, anchor=tk.E)
 
+        for combo in (
+            self.combo_template, self.combo_voice, self.combo_variant,
+            self.combo_min_severity, self.combo_max_severity
+        ):
+            self._bind_combobox_wheel(combo)
+
     def _on_scroll_content_configure(self, event=None):
         self.scroll_canvas.configure(scrollregion=self.scroll_canvas.bbox("all"))
 
@@ -263,25 +384,102 @@ class SettingsMenuWindow(tk.Tk):
         # Keep the scrollable content the same width as the visible canvas.
         self.scroll_canvas.itemconfig(self._scroll_window_id, width=event.width)
 
+    def _bind_combobox_wheel(self, combobox):
+        # Prevent the value from changing while the user scrolls the page.
+        def forward_wheel(event):
+            self._on_config_mousewheel(event)
+            return "break"
+
+        combobox.bind("<MouseWheel>", forward_wheel)
+        combobox.bind("<Button-4>", forward_wheel)
+        combobox.bind("<Button-5>", forward_wheel)
+
     def _on_config_mousewheel(self, event):
+        delta = getattr(event, "delta", 0)
+        if not delta:
+            if getattr(event, "num", None) == 4:
+                delta = 120
+            elif getattr(event, "num", None) == 5:
+                delta = -120
+        if not delta:
+            return "break"
+
         # Only scroll when the pointer is inside the scrollable body.
         widget = self.winfo_containing(event.x_root, event.y_root)
         while widget is not None:
             if widget is self.scroll_canvas:
-                delta = event.delta
-                if delta == 0:
-                    return "break"
                 steps = int(-delta / 120)
                 if steps == 0:
                     steps = -1 if delta > 0 else 1
                 self.scroll_canvas.yview_scroll(steps, "units")
                 return "break"
             widget = getattr(widget, "master", None)
+        return "break"
+
+    def _update_volume_label(self, label, variable):
+        try:
+            label.config(text=f"{float(variable.get()):.0f}%")
+        except Exception:
+            pass
+
+    def _open_coordinate_finder(self):
+        try:
+            webbrowser.open(COORDINATES_URL)
+        except Exception as e:
+            messagebox.showwarning("Could Not Open Browser", f"Could not open {COORDINATES_URL}:\n{e}", parent=self)
+
+    def _browse_alert_tone(self):
+        current = self.ent_tone_path.get().strip()
+        initial = current if os.path.isabs(current) else os.path.join(SCRIPT_DIR, current)
+        initial_dir = os.path.dirname(initial) if initial else SCRIPT_DIR
+        if not os.path.isdir(initial_dir):
+            initial_dir = SCRIPT_DIR
+        selected = filedialog.askopenfilename(
+            parent=self,
+            title="Select Alert Tone",
+            initialdir=initial_dir,
+            filetypes=[("WAV audio files", "*.wav")],
+        )
+        if not selected:
+            return
+        selected = os.path.abspath(selected)
+        # Keep the setting portable when the tone lives beside the script.
+        value = os.path.basename(selected) if os.path.dirname(selected) == SCRIPT_DIR else selected
+        self.ent_tone_path.delete(0, tk.END)
+        self.ent_tone_path.insert(0, value)
+
+    def _update_filter_controls(self):
+        enabled = self.var_filters.get()
+        combo_state = "readonly" if enabled else "disabled"
+        self.combo_min_severity.configure(state=combo_state)
+        self.combo_max_severity.configure(state=combo_state)
+        self.ent_keywords.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+
+    def _clear_data_files(self):
+        if not messagebox.askyesno(
+            "Clear Log and Alert History",
+            "Delete alert_monitor.log and seen_alerts.json?\n\nThis cannot be undone.",
+            parent=self,
+        ):
+            return
+
+        errors = []
+        for path in (LOG_FILE, SEEN_ALERTS_FILE):
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except OSError as e:
+                errors.append(f"{os.path.basename(path)}: {e}")
+
+        if errors:
+            messagebox.showerror("Clear Failed", "\n".join(errors), parent=self)
+        else:
+            messagebox.showinfo("Cleared", "The log and alert history have been cleared.", parent=self)
 
     def _preview_voice_configuration(self):
         try:
             rate = int(self.ent_rate.get())
-            volume = int(float(self.ent_vol.get()) * 100)
+            volume = int(float(self.var_tts_volume.get()))
             pitch = int(self.ent_pitch.get())
             variant = self.combo_variant.get().split(" ")[0].strip()
             
@@ -324,22 +522,59 @@ class SettingsMenuWindow(tk.Tk):
         except Exception as e:
             messagebox.showwarning("Audio Preview Error", f"Could not test audio: {e}")
         
+    def _preview_alert_tone(self):
+        tone_path = self.ent_tone_path.get().strip()
+        if not tone_path:
+            messagebox.showwarning("Alert Tone", "Choose a WAV file for the alert tone first.", parent=self)
+            return
+        if not os.path.isabs(tone_path):
+            tone_path = os.path.join(SCRIPT_DIR, tone_path)
+        if not os.path.isfile(tone_path):
+            messagebox.showwarning("Alert Tone", f"Alert tone file not found:\n{tone_path}", parent=self)
+            return
+
+        try:
+            import sys
+            monitor = sys.modules.get("alert_monitor")
+            if monitor is None:
+                monitor = sys.modules.get("__main__")
+            volume = max(0.0, min(1.0, float(self.var_tone_volume.get()) / 100.0))
+
+            if monitor is not None and hasattr(monitor, "play_sound"):
+                monitor.CONFIG["ALERT_TONE_VOLUME"] = volume
+                monitor.play_sound(tone_path, async_mode=True)
+            elif os.name == "nt":
+                import winsound
+                winsound.PlaySound(tone_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+            else:
+                for player in ("aplay", "paplay", "afplay", "play"):
+                    try:
+                        subprocess.Popen([player, tone_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        break
+                    except FileNotFoundError:
+                        continue
+        except Exception as e:
+            messagebox.showwarning("Alert Tone Error", f"Could not test alert tone: {e}", parent=self)
+
     def _on_confirm(self):
         try:
             self.settings["HOME_LAT"] = float(self.ent_lat.get())
             self.settings["HOME_LON"] = float(self.ent_lon.get())
             self.settings["MONITOR_RADIUS_KM"] = float(self.ent_radius.get())
             self.settings["CHECK_INTERVAL_SEC"] = int(self.ent_interval.get())
-            self.settings["UI_TEMPLATE"] = self.combo_template.get()
+            self.settings["UI_TEMPLATE"] = normalize_template_name(self.combo_template.get())
             self.settings["FLIP_INTERVAL_SEC"] = int(self.ent_flip.get())
             self.settings["AUTO_CLOSE_SEC"] = int(self.ent_close.get())
             self.settings["PLAY_ALERT_TONE"] = self.var_tone.get()
             self.settings["ENABLE_TTS"] = self.var_tts.get()
-            self.settings["ALERT_TONE_PATH"] = self.ent_tone_path.get()
+            self.settings["ALERT_TONE_PATH"] = self.ent_tone_path.get().strip()
+            self.settings["ALERT_TONE_VOLUME"] = max(0.0, min(1.0, float(self.var_tone_volume.get()) / 100.0))
             self.settings["TEST_MODE"] = self.var_test.get()
             self.settings["RUN_IN_BACKGROUND"] = self.var_background.get()
+            self.settings["ALWAYS_ON_TOP"] = self.var_topmost.get()
             self.settings["TRANSLATE_TTS_TO_ENGLISH"] = self.var_translate_tts.get()
             self.settings["TRANSLATE_TEXT_TO_ENGLISH"] = self.var_translate_text.get()
+            self.settings["ENABLE_ALERT_FILTERS"] = self.var_filters.get()
             self.settings["MIN_ALERT_SEVERITY"] = self.combo_min_severity.get()
             self.settings["MAX_ALERT_SEVERITY"] = self.combo_max_severity.get()
             self.settings["ALERT_KEYWORDS"] = self.ent_keywords.get().strip()
@@ -347,7 +582,7 @@ class SettingsMenuWindow(tk.Tk):
             self.settings["TTS_VARIANT"] = self.combo_variant.get().split(" ")[0].strip()
             self.settings["TTS_PITCH"] = int(self.ent_pitch.get())
             self.settings["TTS_RATE"] = int(self.ent_rate.get())
-            self.settings["TTS_VOLUME"] = float(self.ent_vol.get())
+            self.settings["TTS_VOLUME"] = max(0.0, min(1.0, float(self.var_tts_volume.get()) / 100.0))
             
             selected_str = self.combo_voice.get()
             self.settings["DEFAULT_ESPEAK_LANG"] = selected_str.split(" ")[0].strip()
@@ -359,12 +594,15 @@ class SettingsMenuWindow(tk.Tk):
             messagebox.showerror("Validation Error", "Please ensure all parameters are configured correctly.")
 
 class ResizableScrollableAlertWindow(tk.Tk):
-    def __init__(self, theme_name, alerts_list, rotation_sec, test_mode=False):
+    def __init__(self, theme_name, alerts_list, rotation_sec, test_mode=False,
+                 always_on_top=False, auto_close_sec=0):
         super().__init__()
         set_window_icon(self)
         self.title("Emergency Alert System")
         self.geometry("800x580")
         self.minsize(550, 420)
+        if always_on_top:
+            self.attributes("-topmost", True)
         
         self.alerts = alerts_list
         self.base_rotation_ms = rotation_sec * 1000
@@ -374,24 +612,27 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.test_mode = test_mode
         
         themes = {
-            "US EAS":              {"bg": "#000000", "panel": "#111111", "header": "#ff0000", "text": "#ffffff", "accent": "#ffff00", "banner": "EMERGENCY ALERT SYSTEM", "font": "Courier New"},
-            "Canada Alert Ready":  {"bg": "#4a0000", "panel": "#1a0000", "header": "#ffffff", "text": "#ffffff", "accent": "#ffcc00", "banner": "ALERT READY / EN ALERTE", "font": "Arial"},
-            "Japan J-ALERT":       {"bg": "#002b49", "panel": "#001f35", "header": "#ff3b30", "text": "#ffffff", "accent": "#4cd964", "banner": "J-ALERT (全国瞬時警報システム)", "font": "MS Gothic"},
-            "Red":                 {"bg": "#2b0404", "panel": "#520808", "header": "#ff4d4d", "text": "#ffffff", "accent": "#ffb3b3", "banner": "EMERGENCY ALERT", "font": "Arial"},
-            "Amber":               {"bg": "#1c1202", "panel": "#382303", "header": "#ff9d00", "text": "#fcedd7", "accent": "#ffd494", "banner": "WARNING PROTOCOL", "font": "Arial"},
-            "Gray":                {"bg": "#121314", "panel": "#242629", "header": "#cfd2d6", "text": "#ffffff", "accent": "#a1a6ab", "banner": "INCIDENT UPDATE", "font": "Arial"},
-            "Blue":                {"bg": "#051329", "panel": "#0b264f", "header": "#3399ff", "text": "#ffffff", "accent": "#99ccff", "banner": "WEATHER SERVICE", "font": "Arial"},
-            "Black":               {"bg": "#000000", "panel": "#121212", "header": "#ffffff", "text": "#ffffff", "accent": "#e0e0e0", "banner": "REPORTING AGENCY", "font": "Arial"}
+            "Preset 1": {"bg": "#4a0000", "panel": "#1a0000", "header": "#ffffff", "text": "#ffffff", "accent": "#ffcc00", "banner": "ALERT READY / EN ALERTE", "font": "Arial"},
+            "Preset 2": {"bg": "#002b49", "panel": "#001f35", "header": "#ff3b30", "text": "#ffffff", "accent": "#4cd964", "banner": "J-ALERT (全国瞬時警報システム)", "font": "MS Gothic"},
+            "Red":      {"bg": "#2b0404", "panel": "#520808", "header": "#ff4d4d", "text": "#ffffff", "accent": "#ffb3b3", "banner": "EMERGENCY ALERT", "font": "Arial"},
+            "Amber":    {"bg": "#1c1202", "panel": "#382303", "header": "#ff9d00", "text": "#fcedd7", "accent": "#ffd494", "banner": "WARNING PROTOCOL", "font": "Arial"},
+            "Gray":     {"bg": "#121314", "panel": "#242629", "header": "#cfd2d6", "text": "#ffffff", "accent": "#a1a6ab", "banner": "INCIDENT UPDATE", "font": "Arial"},
+            "Blue":     {"bg": "#051329", "panel": "#0b264f", "header": "#3399ff", "text": "#ffffff", "accent": "#99ccff", "banner": "WEATHER SERVICE", "font": "Arial"},
+            "Black":    {"bg": "#000000", "panel": "#121212", "header": "#ffffff", "text": "#ffffff", "accent": "#e0e0e0", "banner": "REPORTING AGENCY", "font": "Arial"}
         }
-        self.colors = themes.get(theme_name, themes["US EAS"])
+        theme_name = normalize_template_name(theme_name)
+        self.colors = themes.get(theme_name, themes["Preset 1"])
         self.font_family = self.colors["font"]
         
         self.configure(bg=self.colors["bg"])
         self._setup_dynamic_ui()
         self.display_current_alert()
+        apply_dark_titlebar(self)
         
         if len(self.alerts) > 1:
             self._schedule_next_rotation(self.base_rotation_ms)
+        if auto_close_sec and auto_close_sec > 0:
+            self.schedule_auto_close(int(auto_close_sec))
 
     def _setup_dynamic_ui(self):
         self.header_panel = tk.Frame(self, bg=self.colors["panel"], bd=2, relief=tk.RAISED)
@@ -529,7 +770,11 @@ class ResizableScrollableAlertWindow(tk.Tk):
         if self.auto_close_job: self.after_cancel(self.auto_close_job)
         self.auto_close_job = self.after(timeout_sec * 1000, self.destroy)
 
-def trigger_visual_alert(template, alerts_list, flip_interval, audio_worker_callback=None, test_mode=False):
-    app = ResizableScrollableAlertWindow(theme_name=template, alerts_list=alerts_list, rotation_sec=flip_interval, test_mode=test_mode)
+def trigger_visual_alert(template, alerts_list, flip_interval, audio_worker_callback=None, test_mode=False,
+                         always_on_top=False, auto_close_sec=0):
+    app = ResizableScrollableAlertWindow(
+        theme_name=template, alerts_list=alerts_list, rotation_sec=flip_interval,
+        test_mode=test_mode, always_on_top=always_on_top, auto_close_sec=auto_close_sec
+    )
     if audio_worker_callback: audio_worker_callback(app)
     app.mainloop()

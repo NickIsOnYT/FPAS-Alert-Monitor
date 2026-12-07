@@ -3,6 +3,10 @@ import json
 import os
 import re
 import sys
+import array
+import struct
+import hashlib
+import tempfile
 import requests
 import threading
 import subprocess
@@ -13,7 +17,10 @@ from geopy.distance import distance
 
 # 100% Offline Machine Translation Engines (imported lazily when translation is enabled)
 
-from ui_templates import trigger_visual_alert, load_settings, SettingsMenuWindow, set_window_icon
+from ui_templates import (
+    trigger_visual_alert, load_settings, save_settings, SettingsMenuWindow,
+    set_window_icon, apply_dark_titlebar
+)
 
 CONFIG = {}
 API_BASE_URL = "https://alerts.kde.org"
@@ -33,8 +40,10 @@ offline_translator = None
 translator_cache = {}
 
 LOG_FILE = os.path.join(SCRIPT_DIR, "alert_monitor.log")
+LOG_ROTATION_SEC = 24 * 60 * 60
 _log_lock = threading.Lock()
 _log_file_handle = None
+_log_rotation_started = False
 
 class _TeeStream:
     """Mirror print output to the original stream (if any) and the log file."""
@@ -89,6 +98,35 @@ def setup_logging():
         return
     sys.stdout = _TeeStream(_log_file_handle, sys.stdout)
     sys.stderr = _TeeStream(_log_file_handle, sys.stderr)
+
+def clear_log_file():
+    """Truncate the live log without closing the handle used by the tee."""
+    with _log_lock:
+        if _log_file_handle is None:
+            return False
+        try:
+            _log_file_handle.seek(0)
+            _log_file_handle.truncate(0)
+            _log_file_handle.flush()
+            return True
+        except Exception:
+            return False
+
+def start_log_rotation():
+    """Clear the log once per 24 hours of runtime as well as on each launch."""
+    global _log_rotation_started
+    if _log_rotation_started:
+        return
+    _log_rotation_started = True
+
+    def rotate_worker():
+        while True:
+            if monitor_stop_event.wait(LOG_ROTATION_SEC):
+                return
+            if clear_log_file():
+                print(f"[*] Log auto-cleared after 24 hours of runtime. ({datetime.now().strftime('%Y-%m-%d %H:%M:%S')})")
+
+    threading.Thread(target=rotate_worker, daemon=True).start()
 
 def has_attached_console():
     if os.name != "nt":
@@ -215,6 +253,7 @@ def run_log_viewer():
     root.geometry("820x500")
     root.minsize(480, 260)
     root.configure(bg="#0c0c0f")
+    apply_dark_titlebar(root)
 
     header = tk.Frame(root, bg="#18181c")
     header.pack(fill=tk.X)
@@ -365,19 +404,185 @@ def local_translate(text, from_code=None):
         print(f"[-] Local translation computation failure: {e}")
     return re.sub(r'[^\x00-\x7F]+', ' ', str(text))
 
+def resolve_audio_path(file_path):
+    """Resolve a tone setting relative to the script instead of the cwd."""
+    if not file_path:
+        return file_path
+    if os.path.isabs(file_path):
+        return file_path
+    script_relative = os.path.join(SCRIPT_DIR, file_path)
+    return script_relative if os.path.exists(script_relative) else file_path
+
 def check_audio_file():
     if CONFIG["PLAY_ALERT_TONE"]:
-        if not os.path.exists(CONFIG["ALERT_TONE_PATH"]):
+        if not os.path.exists(resolve_audio_path(CONFIG["ALERT_TONE_PATH"])):
             print(f"[-] Warning: Audio file '{CONFIG['ALERT_TONE_PATH']}' not found. Disabling alert tone chimes.")
             CONFIG["PLAY_ALERT_TONE"] = False
 
+def _read_wav_chunks(file_path):
+    """Return (format chunk, audio data) or None when the WAV is malformed."""
+    try:
+        with open(file_path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+
+    if len(data) < 12 or data[0:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return None
+
+    fmt_chunk = None
+    audio_data = None
+    offset = 12
+    while offset + 8 <= len(data):
+        chunk_id = data[offset:offset + 4]
+        chunk_size = struct.unpack_from("<I", data, offset + 4)[0]
+        body_start = offset + 8
+        body_end = body_start + chunk_size
+        if body_end > len(data):
+            break
+        if chunk_id == b"fmt ":
+            fmt_chunk = data[body_start:body_end]
+        elif chunk_id == b"data" and audio_data is None:
+            audio_data = data[body_start:body_end]
+        offset = body_end + (chunk_size & 1)
+
+    if fmt_chunk is None or audio_data is None or len(fmt_chunk) < 16:
+        return None
+    return fmt_chunk, audio_data
+
+def _scale_wav_to_pcm16(file_path, volume):
+    """Create a temporary 16-bit PCM copy of a WAV at the requested volume."""
+    parsed = _read_wav_chunks(file_path)
+    if parsed is None:
+        return None
+    fmt_chunk, audio_data = parsed
+
+    format_tag, channels, sample_rate, _, _, bits = struct.unpack_from("<HHIIHH", fmt_chunk, 0)
+    if format_tag == 0xFFFE and len(fmt_chunk) >= 26:
+        format_tag = struct.unpack_from("<H", fmt_chunk, 24)[0]
+    if channels <= 0 or sample_rate <= 0:
+        return None
+
+    samples_out = array.array("h")
+
+    if format_tag == 3 and bits == 32:
+        count = len(audio_data) // 4
+        samples = array.array("f")
+        samples.frombytes(audio_data[:count * 4])
+        if sys.byteorder == "big":
+            samples.byteswap()
+        for sample in samples:
+            if sample != sample:  # NaN
+                sample = 0.0
+            sample = max(-1.0, min(1.0, sample)) * volume
+            samples_out.append(int(sample * 32767.0))
+    elif format_tag == 3 and bits == 64:
+        count = len(audio_data) // 8
+        samples = array.array("d")
+        samples.frombytes(audio_data[:count * 8])
+        if sys.byteorder == "big":
+            samples.byteswap()
+        for sample in samples:
+            if sample != sample:  # NaN
+                sample = 0.0
+            sample = max(-1.0, min(1.0, sample)) * volume
+            samples_out.append(int(sample * 32767.0))
+    elif format_tag == 1 and bits == 16:
+        count = len(audio_data) // 2
+        samples = array.array("h")
+        samples.frombytes(audio_data[:count * 2])
+        if sys.byteorder == "big":
+            samples.byteswap()
+        for sample in samples:
+            samples_out.append(int(sample * volume))
+    elif format_tag == 1 and bits == 8:
+        for sample in audio_data:
+            samples_out.append((int((sample - 128) * volume)) << 8)
+    elif format_tag == 1 and bits == 24:
+        for index in range(0, len(audio_data) - 2, 3):
+            sample = int.from_bytes(audio_data[index:index + 3], "little", signed=True)
+            samples_out.append(max(-32768, min(32767, int(sample * volume) >> 8)))
+    elif format_tag == 1 and bits == 32:
+        count = len(audio_data) // 4
+        samples = array.array("i")
+        samples.frombytes(audio_data[:count * 4])
+        if sys.byteorder == "big":
+            samples.byteswap()
+        for sample in samples:
+            scaled = (sample / 2147483648.0) * 32767.0 * volume
+            samples_out.append(max(-32768, min(32767, int(scaled))))
+    else:
+        return None
+
+    if sys.byteorder == "big":
+        samples_out.byteswap()
+
+    pcm = samples_out.tobytes()
+    byte_rate = sample_rate * channels * 2
+    block_align = channels * 2
+    header = (
+        b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVE"
+        + b"fmt " + struct.pack("<IHHIIHH", 16, 1, channels, sample_rate, byte_rate, block_align, 16)
+        + b"data" + struct.pack("<I", len(pcm))
+    )
+
+    try:
+        stat = os.stat(file_path)
+        signature = f"{os.path.abspath(file_path)}|{stat.st_mtime_ns}|{stat.st_size}|{int(round(volume * 100))}"
+    except OSError:
+        signature = f"{os.path.abspath(file_path)}|{int(round(volume * 100))}"
+    key = hashlib.sha1(signature.encode("utf-8")).hexdigest()[:16]
+    output_path = os.path.join(tempfile.gettempdir(), f"fpas_alert_tone_{key}.wav")
+    with open(output_path, "wb") as output_file:
+        output_file.write(header + pcm)
+    return output_path
+
+_scaled_tone_cache = {}
+_scaled_tone_lock = threading.Lock()
+
+def get_scaled_alert_tone(file_path, volume):
+    volume = max(0.0, min(1.0, float(volume)))
+    if volume >= 0.999:
+        return file_path
+    try:
+        stat = os.stat(file_path)
+    except OSError:
+        return file_path
+
+    cache_key = (os.path.abspath(file_path), stat.st_mtime_ns, stat.st_size, int(round(volume * 100)))
+    with _scaled_tone_lock:
+        cached_path = _scaled_tone_cache.get(cache_key)
+    if cached_path and os.path.exists(cached_path):
+        return cached_path
+
+    try:
+        scaled_path = _scale_wav_to_pcm16(file_path, volume)
+    except Exception as e:
+        print(f"[-] Could not adjust alert tone volume: {e}")
+        return file_path
+
+    if scaled_path:
+        with _scaled_tone_lock:
+            _scaled_tone_cache[cache_key] = scaled_path
+        return scaled_path
+    return file_path
+
 def play_sound(file_path, async_mode=True):
+    file_path = resolve_audio_path(file_path)
+    volume = max(0.0, min(1.0, float(CONFIG.get("ALERT_TONE_VOLUME", 1.0))))
+    if volume <= 0.0:
+        return
+
     if os.name == 'nt':
         import winsound
+        playback_path = get_scaled_alert_tone(file_path, volume)
         flags = winsound.SND_FILENAME
         if async_mode:
             flags |= winsound.SND_ASYNC
-        winsound.PlaySound(file_path, flags)
+        try:
+            winsound.PlaySound(playback_path, flags)
+        except RuntimeError as e:
+            print(f"[-] Could not play alert tone: {e}")
     else:
         import subprocess
         for player in ['aplay', 'paplay', 'afplay', 'play']:
@@ -482,15 +687,6 @@ def audio_alert_worker(alert_list):
             return
 
         run_direct_espeak_ng(alert_list)
-                
-        ui_ready_event.wait(timeout=2)
-        with active_ui_lock:
-            window_instance = active_ui_window
-        if window_instance and CONFIG["AUTO_CLOSE_SEC"] > 0:
-            try:
-                window_instance.after(0, lambda: window_instance.schedule_auto_close(CONFIG["AUTO_CLOSE_SEC"]))
-            except Exception:
-                pass
     except Exception as e:
         print(f"[-] Audio worker background exception: {e}")
 
@@ -592,6 +788,9 @@ def severity_rank(severity):
     return ranks.get(normalized, 0)
 
 def alert_passes_filters(alert):
+    if not CONFIG.get("ENABLE_ALERT_FILTERS", True):
+        return True
+
     minimum = severity_rank(CONFIG.get("MIN_ALERT_SEVERITY", "Unknown"))
     maximum = severity_rank(CONFIG.get("MAX_ALERT_SEVERITY", "Extreme"))
     alert_rank = severity_rank(alert.get("severity", "Unknown"))
@@ -642,16 +841,24 @@ def check_for_alerts(bbox, seen_alerts):
         params = {"min_lat": bbox["min_lat"], "max_lat": bbox["max_lat"], "min_lon": bbox["min_lon"], "max_lon": bbox["max_lon"]}
         try:
             response = requests.get(f"{API_BASE_URL}/alert/area", params=params, timeout=12)
-            if response.status_code != 200: return
+            if response.status_code != 200:
+                print(f"[-] Alert server returned HTTP {response.status_code}; skipping this refresh.")
+                return
             alert_ids = response.json()
-        except Exception: return
+        except Exception as e:
+            print(f"[-] Alert refresh failed: {e}")
+            return
 
-        if not isinstance(alert_ids, list): return
+        if not isinstance(alert_ids, list):
+            print("[-] Alert server returned an unexpected response; skipping this refresh.")
+            return
         with seen_alerts_lock:
             unseen_ids = [aid for aid in alert_ids if isinstance(aid, str) and aid not in seen_alerts]
         total_unseen = len(unseen_ids)
 
-        if total_unseen == 0: return
+        if total_unseen == 0:
+            print(f"[*] No new alerts found. Next check in {CONFIG['CHECK_INTERVAL_SEC']}s.")
+            return
 
         parsed_new_alerts = []
         counter_lock = threading.Lock()
@@ -667,6 +874,7 @@ def check_for_alerts(bbox, seen_alerts):
                     parsed_new_alerts.append(result)
         print("")
 
+    total_candidates = len(parsed_new_alerts)
     filtered_alerts = []
     for alert in parsed_new_alerts:
         alert = translate_alert_text(alert)
@@ -674,22 +882,51 @@ def check_for_alerts(bbox, seen_alerts):
             filtered_alerts.append(alert)
     parsed_new_alerts = filtered_alerts
 
-    if parsed_new_alerts:
-        print(f"[!] Successfully processed {len(parsed_new_alerts)} active feeds.")
-        if monitor_stop_event.is_set():
-            return
-        ui_ready_event.clear()
-        with active_ui_lock:
-            active_ui_window = None
-        
-        # Save tracking data to disk BEFORE triggering the blocking Tkinter loop
-        if not CONFIG["TEST_MODE"]: 
-            save_seen_alerts(seen_alerts)
-        
-        audio_thread = threading.Thread(target=audio_alert_worker, args=(parsed_new_alerts,), daemon=True)
-        audio_thread.start()
-        
-        trigger_visual_alert(CONFIG["UI_TEMPLATE"], parsed_new_alerts, CONFIG["FLIP_INTERVAL_SEC"], capture_ui_reference, CONFIG["TEST_MODE"])
+    if not parsed_new_alerts:
+        if total_candidates and CONFIG.get("ENABLE_ALERT_FILTERS", True):
+            print(f"[*] No alerts matched the active filters ({total_candidates} checked).")
+        else:
+            print("[*] No new alerts to display.")
+        return
+
+    print(f"[!] Successfully processed {len(parsed_new_alerts)} active feeds.")
+    if monitor_stop_event.is_set():
+        return
+    ui_ready_event.clear()
+    with active_ui_lock:
+        active_ui_window = None
+
+    # Save tracking data to disk BEFORE triggering the blocking Tkinter loop
+    if not CONFIG["TEST_MODE"]:
+        save_seen_alerts(seen_alerts)
+
+    audio_thread = threading.Thread(target=audio_alert_worker, args=(parsed_new_alerts,), daemon=True)
+    audio_thread.start()
+
+    trigger_visual_alert(
+        CONFIG["UI_TEMPLATE"], parsed_new_alerts, CONFIG["FLIP_INTERVAL_SEC"],
+        capture_ui_reference, CONFIG["TEST_MODE"],
+        always_on_top=CONFIG.get("ALWAYS_ON_TOP", False),
+        auto_close_sec=CONFIG.get("AUTO_CLOSE_SEC", 0),
+    )
+
+def set_always_on_top(enabled):
+    enabled = bool(enabled)
+    CONFIG["ALWAYS_ON_TOP"] = enabled
+
+    settings = load_settings()
+    settings["ALWAYS_ON_TOP"] = enabled
+    save_settings(settings)
+
+    with active_ui_lock:
+        window_instance = active_ui_window
+    if window_instance is not None:
+        try:
+            window_instance.after(0, lambda: window_instance.attributes("-topmost", enabled))
+        except Exception as e:
+            print(f"[-] Could not change always-on-top for the alert window: {e}")
+
+    print(f"[*] Always on top {'enabled' if enabled else 'disabled'}.")
 
 def main():
     global CONFIG, monitor_running
@@ -716,6 +953,7 @@ def main():
             return
 
     setup_logging()
+    start_log_rotation()
     print("=== FOSS Public Alert Server Monitor ===")
 
     tray_icon = None
@@ -744,12 +982,24 @@ def main():
             def toggle_debug_log(icon, item):
                 toggle_debug_window()
 
+            def toggle_always_on_top(icon, item):
+                set_always_on_top(not bool(CONFIG.get("ALWAYS_ON_TOP", False)))
+                try:
+                    icon.update_menu()
+                except Exception:
+                    pass
+
             tray_icon = pystray.Icon(
                 "FPAS Alert Monitor",
                 icon_image,
                 "FPAS Alert Monitor",
                 menu=pystray.Menu(
                     pystray.MenuItem("Show/Hide Debug Log", toggle_debug_log),
+                    pystray.MenuItem(
+                        "Always on Top", toggle_always_on_top,
+                        checked=lambda item: bool(CONFIG.get("ALWAYS_ON_TOP", False))
+                    ),
+                    pystray.Menu.SEPARATOR,
                     pystray.MenuItem("Exit", stop_monitor)
                 )
             )
