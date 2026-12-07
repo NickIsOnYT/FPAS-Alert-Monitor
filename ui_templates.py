@@ -564,7 +564,10 @@ class SettingsMenuWindow(tk.Tk):
             self.settings["CHECK_INTERVAL_SEC"] = int(self.ent_interval.get())
             self.settings["UI_TEMPLATE"] = normalize_template_name(self.combo_template.get())
             self.settings["FLIP_INTERVAL_SEC"] = int(self.ent_flip.get())
-            self.settings["AUTO_CLOSE_SEC"] = int(self.ent_close.get())
+            auto_close_sec = int(self.ent_close.get())
+            if auto_close_sec < 0:
+                raise ValueError
+            self.settings["AUTO_CLOSE_SEC"] = auto_close_sec
             self.settings["PLAY_ALERT_TONE"] = self.var_tone.get()
             self.settings["ENABLE_TTS"] = self.var_tts.get()
             self.settings["ALERT_TONE_PATH"] = self.ent_tone_path.get().strip()
@@ -595,7 +598,7 @@ class SettingsMenuWindow(tk.Tk):
 
 class ResizableScrollableAlertWindow(tk.Tk):
     def __init__(self, theme_name, alerts_list, rotation_sec, test_mode=False,
-                 always_on_top=False, auto_close_sec=0):
+                 always_on_top=False):
         super().__init__()
         set_window_icon(self)
         self.title("Emergency Alert System")
@@ -631,8 +634,6 @@ class ResizableScrollableAlertWindow(tk.Tk):
         
         if len(self.alerts) > 1:
             self._schedule_next_rotation(self.base_rotation_ms)
-        if auto_close_sec and auto_close_sec > 0:
-            self.schedule_auto_close(int(auto_close_sec))
 
     def _setup_dynamic_ui(self):
         self.header_panel = tk.Frame(self, bg=self.colors["panel"], bd=2, relief=tk.RAISED)
@@ -767,14 +768,17 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self._schedule_next_rotation(extended_delay)
 
     def schedule_auto_close(self, timeout_sec):
+        # 0 (or any non-positive value) means keep the window open indefinitely.
+        if timeout_sec <= 0:
+            return
         if self.auto_close_job: self.after_cancel(self.auto_close_job)
         self.auto_close_job = self.after(timeout_sec * 1000, self.destroy)
 
 def trigger_visual_alert(template, alerts_list, flip_interval, audio_worker_callback=None, test_mode=False,
-                         always_on_top=False, auto_close_sec=0):
+                         always_on_top=False):
     app = ResizableScrollableAlertWindow(
         theme_name=template, alerts_list=alerts_list, rotation_sec=flip_interval,
-        test_mode=test_mode, always_on_top=always_on_top, auto_close_sec=auto_close_sec
+        test_mode=test_mode, always_on_top=always_on_top
     )
     if audio_worker_callback: audio_worker_callback(app)
     app.mainloop()

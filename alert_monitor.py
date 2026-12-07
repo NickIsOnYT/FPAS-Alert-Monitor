@@ -682,13 +682,22 @@ def audio_alert_worker(alert_list):
         if CONFIG["PLAY_ALERT_TONE"]:
             play_sound(CONFIG["ALERT_TONE_PATH"], async_mode=False)
             time.sleep(0.5)
-            
-        if not CONFIG.get("ENABLE_TTS", True):
-            return
 
-        run_direct_espeak_ng(alert_list)
+        if CONFIG.get("ENABLE_TTS", True):
+            run_direct_espeak_ng(alert_list)
     except Exception as e:
         print(f"[-] Audio worker background exception: {e}")
+    finally:
+        # Start the auto-close countdown only after the tone and speech finish.
+        ui_ready_event.wait(timeout=10)
+        with active_ui_lock:
+            window_instance = active_ui_window
+        if window_instance and CONFIG.get("AUTO_CLOSE_SEC", 0) > 0:
+            try:
+                timeout_sec = CONFIG["AUTO_CLOSE_SEC"]
+                window_instance.after(0, lambda: window_instance.schedule_auto_close(timeout_sec))
+            except Exception:
+                pass
 
 def capture_ui_reference(window_instance):
     global active_ui_window
@@ -907,7 +916,6 @@ def check_for_alerts(bbox, seen_alerts):
         CONFIG["UI_TEMPLATE"], parsed_new_alerts, CONFIG["FLIP_INTERVAL_SEC"],
         capture_ui_reference, CONFIG["TEST_MODE"],
         always_on_top=CONFIG.get("ALWAYS_ON_TOP", False),
-        auto_close_sec=CONFIG.get("AUTO_CLOSE_SEC", 0),
     )
 
 def set_always_on_top(enabled):
