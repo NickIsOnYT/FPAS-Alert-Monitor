@@ -5,7 +5,7 @@ import re
 import sys
 import array
 import struct
-import hashlib
+import shutil
 import tempfile
 import requests
 import threading
@@ -19,7 +19,7 @@ from geopy.distance import distance
 
 from ui_templates import (
     trigger_visual_alert, load_settings, save_settings, SettingsMenuWindow,
-    set_window_icon, apply_dark_titlebar
+    set_window_icon, apply_dark_titlebar, atomic_write_json
 )
 
 CONFIG = {}
@@ -28,12 +28,28 @@ API_BASE_URL = "https://alerts.kde.org"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SEEN_ALERTS_FILE = os.path.join(SCRIPT_DIR, "seen_alerts.json")
 
-ui_ready_event = threading.Event()
 active_ui_window = None
 active_ui_lock = threading.Lock()
 seen_alerts_lock = threading.Lock()
 monitor_running = True
 monitor_stop_event = threading.Event()
+
+class AlertSession:
+    """Ties one audio worker to the specific alert window it belongs to."""
+
+    def __init__(self):
+        self.ready_event = threading.Event()
+        self._window = None
+        self._lock = threading.Lock()
+
+    def set_window(self, window):
+        with self._lock:
+            self._window = window
+        self.ready_event.set()
+
+    def get_window(self):
+        with self._lock:
+            return self._window
 
 # Thread-safe translation handle
 offline_translator = None
@@ -517,32 +533,133 @@ def _scale_wav_to_pcm16(file_path, volume):
     if sys.byteorder == "big":
         samples_out.byteswap()
 
-    pcm = samples_out.tobytes()
+    return _write_temp_wav(samples_out.tobytes(), channels, sample_rate)
+
+SCALED_TONE_PREFIX = "fpas_alert_tone_"
+SCALED_TONE_MAX_AGE_SEC = 60 * 60
+
+def _write_temp_wav(pcm_data, channels, sample_rate):
+    """Write little-endian 16-bit PCM bytes to a unique temporary WAV."""
     byte_rate = sample_rate * channels * 2
     block_align = channels * 2
     header = (
-        b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVE"
+        b"RIFF" + struct.pack("<I", 36 + len(pcm_data)) + b"WAVE"
         + b"fmt " + struct.pack("<IHHIIHH", 16, 1, channels, sample_rate, byte_rate, block_align, 16)
-        + b"data" + struct.pack("<I", len(pcm))
+        + b"data" + struct.pack("<I", len(pcm_data))
     )
-
+    file_descriptor, output_path = tempfile.mkstemp(prefix=SCALED_TONE_PREFIX, suffix=".wav")
     try:
-        stat = os.stat(file_path)
-        signature = f"{os.path.abspath(file_path)}|{stat.st_mtime_ns}|{stat.st_size}|{int(round(volume * 100))}"
-    except OSError:
-        signature = f"{os.path.abspath(file_path)}|{int(round(volume * 100))}"
-    key = hashlib.sha1(signature.encode("utf-8")).hexdigest()[:16]
-    output_path = os.path.join(tempfile.gettempdir(), f"fpas_alert_tone_{key}.wav")
-    with open(output_path, "wb") as output_file:
-        output_file.write(header + pcm)
+        with os.fdopen(file_descriptor, "wb") as output_file:
+            output_file.write(header)
+            output_file.write(pcm_data)
+            output_file.flush()
+            os.fsync(output_file.fileno())
+    except Exception:
+        try:
+            os.unlink(output_path)
+        except OSError:
+            pass
+        raise
     return output_path
+
+def cleanup_scaled_alert_tone_files(max_age_sec=SCALED_TONE_MAX_AGE_SEC):
+    """Remove decoded/scaled tone files left behind by previous runs."""
+    removed = 0
+    now = time.time()
+    temp_dir = tempfile.gettempdir()
+    try:
+        names = os.listdir(temp_dir)
+    except OSError:
+        return
+    for name in names:
+        if not (name.startswith(SCALED_TONE_PREFIX) and name.endswith(".wav")):
+            continue
+        path = os.path.join(temp_dir, name)
+        try:
+            if now - os.path.getmtime(path) < max_age_sec:
+                continue
+            os.remove(path)
+            removed += 1
+        except OSError:
+            pass
+    if removed:
+        print(f"[*] Removed {removed} old alert-tone cache file(s).")
+
+def _decode_with_soundfile(file_path, volume):
+    """Decode MP3/OGG (and other libsndfile formats) into a temporary WAV."""
+    try:
+        import soundfile
+    except Exception:
+        return None
+    try:
+        data, sample_rate = soundfile.read(file_path, dtype="float32", always_2d=True)
+    except Exception as e:
+        print(f"[-] Could not decode '{os.path.basename(file_path)}': {e}")
+        return None
+    if getattr(data, "size", 0) == 0 or sample_rate <= 0:
+        return None
+    channels = int(data.shape[1])
+    try:
+        import numpy as np
+        scaled = np.nan_to_num(data, nan=0.0, posinf=1.0, neginf=-1.0) * float(volume)
+        scaled = np.clip(scaled, -1.0, 1.0)
+        pcm = (scaled * 32767.0).astype("<i2", copy=False).tobytes()
+    except Exception as e:
+        print(f"[-] Could not process decoded audio: {e}")
+        return None
+    return _write_temp_wav(pcm, channels, int(sample_rate))
+
+def _decode_with_ffmpeg(file_path, volume):
+    """Fallback decoder for MP3/OGG when soundfile is not installed."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    try:
+        completed = subprocess.run(
+            [
+                ffmpeg, "-v", "error", "-i", file_path,
+                "-f", "s16le", "-acodec", "pcm_s16le", "-ac", "1", "-ar", "44100", "pipe:1",
+            ],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=creationflags, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0 or not completed.stdout:
+        return None
+    raw = completed.stdout[: len(completed.stdout) // 2 * 2]
+    samples = array.array("h")
+    samples.frombytes(raw)
+    if sys.byteorder == "big":
+        samples.byteswap()
+    if volume < 0.999:
+        samples = array.array(
+            "h", (max(-32768, min(32767, int(sample * volume))) for sample in samples)
+        )
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return _write_temp_wav(samples.tobytes(), 1, 44100)
+
+def _decode_compressed_alert_tone(file_path, volume):
+    decoded = _decode_with_soundfile(file_path, volume)
+    if decoded:
+        return decoded
+    return _decode_with_ffmpeg(file_path, volume)
 
 _scaled_tone_cache = {}
 _scaled_tone_lock = threading.Lock()
 
-def get_scaled_alert_tone(file_path, volume):
-    volume = max(0.0, min(1.0, float(volume)))
-    if volume >= 0.999:
+def get_playable_alert_tone(file_path, volume):
+    """Return a WAV path winsound can play at the requested volume."""
+    try:
+        volume = max(0.0, min(1.0, float(volume)))
+    except (TypeError, ValueError):
+        volume = 1.0
+
+    extension = os.path.splitext(file_path)[1].lower()
+    is_wav = extension == ".wav"
+    if is_wav and volume >= 0.999:
         return file_path
     try:
         stat = os.stat(file_path)
@@ -552,30 +669,41 @@ def get_scaled_alert_tone(file_path, volume):
     cache_key = (os.path.abspath(file_path), stat.st_mtime_ns, stat.st_size, int(round(volume * 100)))
     with _scaled_tone_lock:
         cached_path = _scaled_tone_cache.get(cache_key)
-    if cached_path and os.path.exists(cached_path):
-        return cached_path
+        if cached_path and os.path.exists(cached_path):
+            return cached_path
 
-    try:
-        scaled_path = _scale_wav_to_pcm16(file_path, volume)
-    except Exception as e:
-        print(f"[-] Could not adjust alert tone volume: {e}")
-        return file_path
+        try:
+            if is_wav:
+                prepared_path = _scale_wav_to_pcm16(file_path, volume)
+            else:
+                prepared_path = _decode_compressed_alert_tone(file_path, volume)
+        except Exception as e:
+            print(f"[-] Could not prepare alert tone: {e}")
+            return file_path
 
-    if scaled_path:
-        with _scaled_tone_lock:
-            _scaled_tone_cache[cache_key] = scaled_path
-        return scaled_path
+        if prepared_path:
+            _scaled_tone_cache[cache_key] = prepared_path
+            return prepared_path
     return file_path
 
-def play_sound(file_path, async_mode=True):
+def play_sound(file_path, async_mode=True, volume=None):
     file_path = resolve_audio_path(file_path)
-    volume = max(0.0, min(1.0, float(CONFIG.get("ALERT_TONE_VOLUME", 1.0))))
+    if volume is None:
+        volume = CONFIG.get("ALERT_TONE_VOLUME", 1.0)
+    try:
+        volume = float(volume)
+    except (TypeError, ValueError):
+        volume = 1.0
+    volume = max(0.0, min(1.0, volume))
     if volume <= 0.0:
         return
 
+    playback_path = get_playable_alert_tone(file_path, volume)
     if os.name == 'nt':
         import winsound
-        playback_path = get_scaled_alert_tone(file_path, volume)
+        if not playback_path or os.path.splitext(playback_path)[1].lower() != ".wav":
+            print(f"[-] Could not prepare '{os.path.basename(file_path)}' for playback.")
+            return
         flags = winsound.SND_FILENAME
         if async_mode:
             flags |= winsound.SND_ASYNC
@@ -588,9 +716,9 @@ def play_sound(file_path, async_mode=True):
         for player in ['aplay', 'paplay', 'afplay', 'play']:
             try:
                 if async_mode:
-                    subprocess.Popen([player, file_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    subprocess.Popen([player, playback_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 else:
-                    subprocess.run([player, file_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    subprocess.run([player, playback_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 break
             except FileNotFoundError:
                 continue
@@ -677,7 +805,7 @@ def run_direct_espeak_ng(alert_list):
             print(f"    [-] Subprocess runtime failure: {e}")
             break
 
-def audio_alert_worker(alert_list):
+def audio_alert_worker(session, alert_list):
     try:
         if CONFIG["PLAY_ALERT_TONE"]:
             play_sound(CONFIG["ALERT_TONE_PATH"], async_mode=False)
@@ -689,24 +817,36 @@ def audio_alert_worker(alert_list):
         print(f"[-] Audio worker background exception: {e}")
     finally:
         # Start the auto-close countdown only after the tone and speech finish.
-        ui_ready_event.wait(timeout=10)
-        with active_ui_lock:
-            window_instance = active_ui_window
-        if window_instance and CONFIG.get("AUTO_CLOSE_SEC", 0) > 0:
+        session.ready_event.wait(timeout=10)
+        window_instance = session.get_window()
+        try:
+            timeout_sec = int(float(CONFIG.get("AUTO_CLOSE_SEC", 0) or 0))
+        except (TypeError, ValueError):
+            timeout_sec = 0
+        if window_instance is not None and timeout_sec > 0:
             try:
-                timeout_sec = CONFIG["AUTO_CLOSE_SEC"]
-                window_instance.after(0, lambda: window_instance.schedule_auto_close(timeout_sec))
+                if window_instance.winfo_exists():
+                    window_instance.after(0, lambda: window_instance.schedule_auto_close(timeout_sec))
             except Exception:
                 pass
 
-def capture_ui_reference(window_instance):
+def capture_ui_reference(session, window_instance):
     global active_ui_window
+    session.set_window(window_instance)
     with active_ui_lock:
         active_ui_window = window_instance
-    ui_ready_event.set()
 
 def calculate_bounding_box(lat, lon, radius_km):
     MAX_EARTH_RADIUS_KM = 20037.5
+    try:
+        lat = float(lat)
+        lon = float(lon)
+        radius_km = float(radius_km)
+    except (TypeError, ValueError):
+        lat, lon, radius_km = 0.0, 0.0, 0.1
+    lat = max(-90.0, min(90.0, lat))
+    lon = max(-180.0, min(180.0, lon))
+    radius_km = max(0.1, radius_km)
     if radius_km >= MAX_EARTH_RADIUS_KM:
         return {"min_lat": -90.0, "max_lat": 90.0, "min_lon": -180.0, "max_lon": 180.0}
     center = (lat, lon)
@@ -719,25 +859,64 @@ def calculate_bounding_box(lat, lon, radius_km):
         "min_lon": max(-180.0, min(west, east)), "max_lon": min(180.0, max(west, east))
     }
 
+def _normalize_seen_value(value):
+    """Migrate legacy full-alert records to the current {id: end_time} format."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        end_time = value.get("end_time")
+        if isinstance(end_time, str) and end_time.strip():
+            return end_time
+    # Keep unreadable or legacy identifiers suppressed instead of re-alerting.
+    return "Until Further Notice"
+
 def load_seen_alerts():
-    if os.path.exists(SEEN_ALERTS_FILE):
+    if not os.path.exists(SEEN_ALERTS_FILE):
+        return {}
+    try:
+        with open(SEEN_ALERTS_FILE, 'r', encoding='utf-8-sig') as f:
+            data = json.load(f)
+    except Exception as e:
+        print(f"[-] Could not read the saved alert history: {e}")
         try:
-            with open(SEEN_ALERTS_FILE, 'r') as f:
-                data = json.load(f)
-                return data if isinstance(data, dict) else {}
-        except Exception: return {}
-    return {}
+            os.replace(SEEN_ALERTS_FILE, f"{SEEN_ALERTS_FILE}.corrupt")
+            print(f"[-] The unreadable history file was moved to {SEEN_ALERTS_FILE}.corrupt.")
+        except OSError:
+            pass
+        return {}
+
+    if not isinstance(data, dict):
+        print("[-] Saved alert history had an unexpected format; starting fresh.")
+        try:
+            os.replace(SEEN_ALERTS_FILE, f"{SEEN_ALERTS_FILE}.corrupt")
+        except OSError:
+            pass
+        return {}
+
+    normalized = {}
+    changed = False
+    for alert_id, value in data.items():
+        new_value = _normalize_seen_value(value)
+        normalized[alert_id] = new_value
+        if new_value != value:
+            changed = True
+
+    if changed:
+        print(f"[*] Upgraded {len(normalized)} saved alert history entries to the current format.")
+        save_seen_alerts(normalized)
+    return normalized
 
 def save_seen_alerts(seen_dict):
     with seen_alerts_lock:
         try:
-            with open(SEEN_ALERTS_FILE, 'w') as f:
-                json.dump(seen_dict, f, indent=4)
+            atomic_write_json(SEEN_ALERTS_FILE, seen_dict)
         except Exception as e:
             print(f"[-] Error saving tracking file: {e}")
 
 def parse_iso_timestamp(timestamp_str):
-    if not timestamp_str or "Until Further Notice" in timestamp_str:
+    if not isinstance(timestamp_str, str) or not timestamp_str:
+        return None
+    if "Until Further Notice" in timestamp_str:
         return None
     try:
         ts = timestamp_str.replace("Z", "+00:00")
@@ -750,9 +929,14 @@ def parse_iso_timestamp(timestamp_str):
 def prune_expired_alerts(seen_dict):
     if not seen_dict: return seen_dict
     now = datetime.now(timezone.utc)
-    expired_keys = [k for k, v in seen_dict.items() if parse_iso_timestamp(v) and parse_iso_timestamp(v) < now]
+    expired_keys = []
+    for key, value in seen_dict.items():
+        parsed = parse_iso_timestamp(value)
+        if parsed and parsed < now:
+            expired_keys.append(key)
     if expired_keys:
-        for k in expired_keys: del seen_dict[k]
+        for key in expired_keys:
+            del seen_dict[key]
         save_seen_alerts(seen_dict)
     return seen_dict
 
@@ -891,6 +1075,11 @@ def check_for_alerts(bbox, seen_alerts):
             filtered_alerts.append(alert)
     parsed_new_alerts = filtered_alerts
 
+    # Persist newly seen IDs even when every alert is filtered out, so the
+    # in-memory history and the on-disk history stay in sync.
+    if not CONFIG["TEST_MODE"] and total_candidates:
+        save_seen_alerts(seen_alerts)
+
     if not parsed_new_alerts:
         if total_candidates and CONFIG.get("ENABLE_ALERT_FILTERS", True):
             print(f"[*] No alerts matched the active filters ({total_candidates} checked).")
@@ -901,22 +1090,28 @@ def check_for_alerts(bbox, seen_alerts):
     print(f"[!] Successfully processed {len(parsed_new_alerts)} active feeds.")
     if monitor_stop_event.is_set():
         return
-    ui_ready_event.clear()
+
+    session = AlertSession()
     with active_ui_lock:
         active_ui_window = None
 
-    # Save tracking data to disk BEFORE triggering the blocking Tkinter loop
-    if not CONFIG["TEST_MODE"]:
-        save_seen_alerts(seen_alerts)
-
-    audio_thread = threading.Thread(target=audio_alert_worker, args=(parsed_new_alerts,), daemon=True)
+    audio_thread = threading.Thread(
+        target=audio_alert_worker, args=(session, parsed_new_alerts), daemon=True
+    )
     audio_thread.start()
 
-    trigger_visual_alert(
-        CONFIG["UI_TEMPLATE"], parsed_new_alerts, CONFIG["FLIP_INTERVAL_SEC"],
-        capture_ui_reference, CONFIG["TEST_MODE"],
-        always_on_top=CONFIG.get("ALWAYS_ON_TOP", False),
-    )
+    try:
+        trigger_visual_alert(
+            CONFIG["UI_TEMPLATE"], parsed_new_alerts, CONFIG["FLIP_INTERVAL_SEC"],
+            lambda window: capture_ui_reference(session, window), CONFIG["TEST_MODE"],
+            always_on_top=CONFIG.get("ALWAYS_ON_TOP", False),
+        )
+    finally:
+        # Do not leave a destroyed window behind for the tray menu or a later
+        # always-on-top toggle to touch.
+        with active_ui_lock:
+            if active_ui_window is session.get_window():
+                active_ui_window = None
 
 def set_always_on_top(enabled):
     enabled = bool(enabled)
@@ -962,6 +1157,7 @@ def main():
 
     setup_logging()
     start_log_rotation()
+    cleanup_scaled_alert_tone_files()
     print("=== FOSS Public Alert Server Monitor ===")
 
     tray_icon = None

@@ -1,10 +1,12 @@
 import os
 import json
+import math
 import tkinter as tk
 from tkinter import ttk
 from tkinter import messagebox
 from tkinter import filedialog
 import subprocess
+import tempfile
 import webbrowser
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -93,23 +95,123 @@ DEFAULT_SETTINGS = {
     "ALERT_KEYWORDS": ""
 }
 
-def load_settings():
-    if os.path.exists(SETTINGS_FILE):
+def atomic_write_json(path, data):
+    """Write JSON through a temporary file so a crash cannot truncate the original."""
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    file_descriptor, temp_path = tempfile.mkstemp(
+        prefix=os.path.basename(path) + ".", suffix=".tmp", dir=directory
+    )
+    try:
+        with os.fdopen(file_descriptor, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=4)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    except Exception:
         try:
-            with open(SETTINGS_FILE, "r") as f:
-                loaded = json.load(f)
-                for k, v in DEFAULT_SETTINGS.items():
-                    if k not in loaded:
-                        loaded[k] = v
-                loaded["UI_TEMPLATE"] = normalize_template_name(loaded.get("UI_TEMPLATE"))
-                return loaded
-        except Exception: return dict(DEFAULT_SETTINGS)
-    return dict(DEFAULT_SETTINGS)
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
+
+INTEGER_SETTINGS = {
+    "CHECK_INTERVAL_SEC", "FLIP_INTERVAL_SEC", "TTS_PITCH", "TTS_RATE",
+    "AUTO_CLOSE_SEC", "TEST_START_DELAY_SEC",
+}
+FLOAT_SETTINGS = {
+    "HOME_LAT", "HOME_LON", "MONITOR_RADIUS_KM",
+    "ALERT_TONE_VOLUME", "TTS_VOLUME",
+}
+
+# key: (minimum, maximum, label). Maximum None means "minimum only".
+SETTING_LIMITS = {
+    "HOME_LAT": (-90.0, 90.0, "Latitude"),
+    "HOME_LON": (-180.0, 180.0, "Longitude"),
+    "MONITOR_RADIUS_KM": (0.1, None, "Radius"),
+    "CHECK_INTERVAL_SEC": (1, None, "Check delay"),
+    "FLIP_INTERVAL_SEC": (1, None, "Rotation interval"),
+    "AUTO_CLOSE_SEC": (0, None, "Auto close delay"),
+    "TEST_START_DELAY_SEC": (0, None, "Test start delay"),
+    "TTS_PITCH": (0, 99, "TTS pitch"),
+    "TTS_RATE": (80, 450, "TTS rate"),
+    "ALERT_TONE_VOLUME": (0.0, 1.0, "Alert tone volume"),
+    "TTS_VOLUME": (0.0, 1.0, "TTS volume"),
+}
+
+def _coerce_numeric_setting(key, value, default):
+    """Normalize hand-edited or legacy numeric values so Tk timers get integers."""
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(numeric):
+        return default
+    if key in FLOAT_SETTINGS:
+        return numeric
+    return int(numeric)
+
+def _clamp_numeric_setting(key, value):
+    """Keep hand-edited settings inside the ranges the app can handle safely."""
+    limits = SETTING_LIMITS.get(key)
+    if limits is None:
+        return value
+    minimum, maximum, _ = limits
+    if value < minimum:
+        value = minimum
+    if maximum is not None and value > maximum:
+        value = maximum
+    return value
+
+def validate_settings(settings):
+    """Return human-readable range problems for the current settings."""
+    problems = []
+    for key, (minimum, maximum, label) in SETTING_LIMITS.items():
+        try:
+            value = float(settings.get(key))
+        except (TypeError, ValueError, OverflowError):
+            problems.append(f"{label} must be a number.")
+            continue
+        if not math.isfinite(value):
+            problems.append(f"{label} must be a finite number.")
+        elif value < minimum:
+            problems.append(f"{label} must be at least {minimum:g}.")
+        elif maximum is not None and value > maximum:
+            problems.append(f"{label} must be between {minimum:g} and {maximum:g}.")
+    return problems
+
+def load_settings():
+    if not os.path.exists(SETTINGS_FILE):
+        return dict(DEFAULT_SETTINGS)
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8-sig") as f:
+            loaded = json.load(f)
+        if not isinstance(loaded, dict):
+            raise ValueError("settings file must contain a JSON object")
+        for k, v in DEFAULT_SETTINGS.items():
+            if k not in loaded:
+                loaded[k] = v
+        for key in INTEGER_SETTINGS:
+            loaded[key] = _coerce_numeric_setting(key, loaded.get(key), DEFAULT_SETTINGS[key])
+        for key in FLOAT_SETTINGS:
+            loaded[key] = _coerce_numeric_setting(key, loaded.get(key), DEFAULT_SETTINGS[key])
+        for key in SETTING_LIMITS:
+            if key in loaded:
+                loaded[key] = _clamp_numeric_setting(key, loaded[key])
+        loaded["UI_TEMPLATE"] = normalize_template_name(loaded.get("UI_TEMPLATE"))
+        return loaded
+    except Exception as e:
+        backup_path = f"{SETTINGS_FILE}.corrupt"
+        print(f"[-] Could not read the settings file: {e}")
+        try:
+            os.replace(SETTINGS_FILE, backup_path)
+            print(f"[-] The unreadable settings file was moved to {backup_path}.")
+        except OSError:
+            pass
+        return dict(DEFAULT_SETTINGS)
 
 def save_settings(settings_dict):
     try:
-        with open(SETTINGS_FILE, "w") as f:
-            json.dump(settings_dict, f, indent=4)
+        atomic_write_json(SETTINGS_FILE, settings_dict)
     except Exception as e:
         print(f"[-] Error writing configuration file: {e}")
 
@@ -438,7 +540,13 @@ class SettingsMenuWindow(tk.Tk):
             parent=self,
             title="Select Alert Tone",
             initialdir=initial_dir,
-            filetypes=[("WAV audio files", "*.wav")],
+            filetypes=[
+                ("Audio files", "*.wav *.mp3 *.ogg"),
+                ("WAV audio files", "*.wav"),
+                ("MP3 audio files", "*.mp3"),
+                ("OGG audio files", "*.ogg"),
+                ("All files", "*.*"),
+            ],
         )
         if not selected:
             return
@@ -525,7 +633,7 @@ class SettingsMenuWindow(tk.Tk):
     def _preview_alert_tone(self):
         tone_path = self.ent_tone_path.get().strip()
         if not tone_path:
-            messagebox.showwarning("Alert Tone", "Choose a WAV file for the alert tone first.", parent=self)
+            messagebox.showwarning("Alert Tone", "Choose a WAV, MP3, or OGG file for the alert tone first.", parent=self)
             return
         if not os.path.isabs(tone_path):
             tone_path = os.path.join(SCRIPT_DIR, tone_path)
@@ -535,66 +643,83 @@ class SettingsMenuWindow(tk.Tk):
 
         try:
             import sys
-            monitor = sys.modules.get("alert_monitor")
-            if monitor is None:
-                monitor = sys.modules.get("__main__")
-            volume = max(0.0, min(1.0, float(self.var_tone_volume.get()) / 100.0))
+            monitor = sys.modules.get("alert_monitor") or sys.modules.get("__main__")
+            if monitor is None or not hasattr(monitor, "play_sound"):
+                try:
+                    import alert_monitor as monitor
+                except Exception:
+                    monitor = None
 
-            if monitor is not None and hasattr(monitor, "play_sound"):
-                monitor.CONFIG["ALERT_TONE_VOLUME"] = volume
-                monitor.play_sound(tone_path, async_mode=True)
-            elif os.name == "nt":
-                import winsound
-                winsound.PlaySound(tone_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
-            else:
-                for player in ("aplay", "paplay", "afplay", "play"):
-                    try:
-                        subprocess.Popen([player, tone_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        break
-                    except FileNotFoundError:
-                        continue
+            volume = max(0.0, min(1.0, float(self.var_tone_volume.get()) / 100.0))
+            if monitor is None or not hasattr(monitor, "play_sound"):
+                messagebox.showwarning(
+                    "Alert Tone Error",
+                    "The audio engine is unavailable, so the alert tone cannot be previewed.",
+                    parent=self,
+                )
+                return
+
+            # Pass the slider value directly instead of changing the live config.
+            monitor.play_sound(tone_path, async_mode=True, volume=volume)
         except Exception as e:
             messagebox.showwarning("Alert Tone Error", f"Could not test alert tone: {e}", parent=self)
 
     def _on_confirm(self):
         try:
-            self.settings["HOME_LAT"] = float(self.ent_lat.get())
-            self.settings["HOME_LON"] = float(self.ent_lon.get())
-            self.settings["MONITOR_RADIUS_KM"] = float(self.ent_radius.get())
-            self.settings["CHECK_INTERVAL_SEC"] = int(self.ent_interval.get())
-            self.settings["UI_TEMPLATE"] = normalize_template_name(self.combo_template.get())
-            self.settings["FLIP_INTERVAL_SEC"] = int(self.ent_flip.get())
+            lat = float(self.ent_lat.get())
+            lon = float(self.ent_lon.get())
+            radius_km = float(self.ent_radius.get())
+            check_interval = int(self.ent_interval.get())
+            flip_interval = int(self.ent_flip.get())
             auto_close_sec = int(self.ent_close.get())
-            if auto_close_sec < 0:
-                raise ValueError
-            self.settings["AUTO_CLOSE_SEC"] = auto_close_sec
-            self.settings["PLAY_ALERT_TONE"] = self.var_tone.get()
-            self.settings["ENABLE_TTS"] = self.var_tts.get()
-            self.settings["ALERT_TONE_PATH"] = self.ent_tone_path.get().strip()
-            self.settings["ALERT_TONE_VOLUME"] = max(0.0, min(1.0, float(self.var_tone_volume.get()) / 100.0))
-            self.settings["TEST_MODE"] = self.var_test.get()
-            self.settings["RUN_IN_BACKGROUND"] = self.var_background.get()
-            self.settings["ALWAYS_ON_TOP"] = self.var_topmost.get()
-            self.settings["TRANSLATE_TTS_TO_ENGLISH"] = self.var_translate_tts.get()
-            self.settings["TRANSLATE_TEXT_TO_ENGLISH"] = self.var_translate_text.get()
-            self.settings["ENABLE_ALERT_FILTERS"] = self.var_filters.get()
-            self.settings["MIN_ALERT_SEVERITY"] = self.combo_min_severity.get()
-            self.settings["MAX_ALERT_SEVERITY"] = self.combo_max_severity.get()
-            self.settings["ALERT_KEYWORDS"] = self.ent_keywords.get().strip()
-            
-            self.settings["TTS_VARIANT"] = self.combo_variant.get().split(" ")[0].strip()
-            self.settings["TTS_PITCH"] = int(self.ent_pitch.get())
-            self.settings["TTS_RATE"] = int(self.ent_rate.get())
-            self.settings["TTS_VOLUME"] = max(0.0, min(1.0, float(self.var_tts_volume.get()) / 100.0))
-            
-            selected_str = self.combo_voice.get()
-            self.settings["DEFAULT_ESPEAK_LANG"] = selected_str.split(" ")[0].strip()
-            
-            save_settings(self.settings)
-            self.confirmed_start = True
-            self.destroy()
-        except ValueError:
-            messagebox.showerror("Validation Error", "Please ensure all parameters are configured correctly.")
+            pitch = int(self.ent_pitch.get())
+            rate = int(self.ent_rate.get())
+            tone_volume = float(self.var_tone_volume.get()) / 100.0
+            tts_volume = float(self.var_tts_volume.get()) / 100.0
+        except (TypeError, ValueError):
+            messagebox.showerror(
+                "Validation Error",
+                "Please enter valid numbers for latitude, longitude, radius, delays, pitch, and rate.",
+            )
+            return
+
+        self.settings["HOME_LAT"] = lat
+        self.settings["HOME_LON"] = lon
+        self.settings["MONITOR_RADIUS_KM"] = radius_km
+        self.settings["CHECK_INTERVAL_SEC"] = check_interval
+        self.settings["UI_TEMPLATE"] = normalize_template_name(self.combo_template.get())
+        self.settings["FLIP_INTERVAL_SEC"] = flip_interval
+        self.settings["AUTO_CLOSE_SEC"] = auto_close_sec
+        self.settings["PLAY_ALERT_TONE"] = self.var_tone.get()
+        self.settings["ENABLE_TTS"] = self.var_tts.get()
+        self.settings["ALERT_TONE_PATH"] = self.ent_tone_path.get().strip()
+        self.settings["ALERT_TONE_VOLUME"] = tone_volume
+        self.settings["TEST_MODE"] = self.var_test.get()
+        self.settings["RUN_IN_BACKGROUND"] = self.var_background.get()
+        self.settings["ALWAYS_ON_TOP"] = self.var_topmost.get()
+        self.settings["TRANSLATE_TTS_TO_ENGLISH"] = self.var_translate_tts.get()
+        self.settings["TRANSLATE_TEXT_TO_ENGLISH"] = self.var_translate_text.get()
+        self.settings["ENABLE_ALERT_FILTERS"] = self.var_filters.get()
+        self.settings["MIN_ALERT_SEVERITY"] = self.combo_min_severity.get()
+        self.settings["MAX_ALERT_SEVERITY"] = self.combo_max_severity.get()
+        self.settings["ALERT_KEYWORDS"] = self.ent_keywords.get().strip()
+
+        self.settings["TTS_VARIANT"] = self.combo_variant.get().split(" ")[0].strip()
+        self.settings["TTS_PITCH"] = pitch
+        self.settings["TTS_RATE"] = rate
+        self.settings["TTS_VOLUME"] = tts_volume
+
+        selected_str = self.combo_voice.get()
+        self.settings["DEFAULT_ESPEAK_LANG"] = selected_str.split(" ")[0].strip()
+
+        problems = validate_settings(self.settings)
+        if problems:
+            messagebox.showerror("Validation Error", "\n".join(problems))
+            return
+
+        save_settings(self.settings)
+        self.confirmed_start = True
+        self.destroy()
 
 class ResizableScrollableAlertWindow(tk.Tk):
     def __init__(self, theme_name, alerts_list, rotation_sec, test_mode=False,
@@ -608,7 +733,12 @@ class ResizableScrollableAlertWindow(tk.Tk):
             self.attributes("-topmost", True)
         
         self.alerts = alerts_list
-        self.base_rotation_ms = rotation_sec * 1000
+        try:
+            self.base_rotation_ms = int(float(rotation_sec) * 1000)
+        except (TypeError, ValueError):
+            self.base_rotation_ms = 7000
+        if self.base_rotation_ms <= 0:
+            self.base_rotation_ms = 7000
         self.current_idx = 0
         self.auto_close_job = None
         self.rotation_timer_id = None
@@ -688,6 +818,8 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self.scroll_content_frame.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", self._on_canvas_resize)
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+        self.canvas.bind_all("<Button-4>", self._on_mousewheel)
+        self.canvas.bind_all("<Button-5>", self._on_mousewheel)
 
         self.lbl_event = tk.Label(self.scroll_content_frame, text="HAZARD WARNING", font=(self.font_family, 20, "bold"), fg=self.colors["header"], bg=self.colors["bg"], justify=tk.LEFT)
         self.lbl_event.pack(anchor="w", pady=(5, 2))
@@ -725,7 +857,18 @@ class ResizableScrollableAlertWindow(tk.Tk):
             self.lbl_inst.configure(wraplength=wrap_width)
 
     def _on_mousewheel(self, event):
-        self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        if getattr(event, "num", None) == 4:
+            steps = -1
+        elif getattr(event, "num", None) == 5:
+            steps = 1
+        else:
+            delta = getattr(event, "delta", 0)
+            if not delta:
+                return
+            steps = int(-delta / 120)
+            if steps == 0:
+                steps = -1 if delta > 0 else 1
+        self.canvas.yview_scroll(steps, "units")
 
     def display_current_alert(self):
         if not self.alerts or self.current_idx >= len(self.alerts): return
@@ -768,11 +911,15 @@ class ResizableScrollableAlertWindow(tk.Tk):
         self._schedule_next_rotation(extended_delay)
 
     def schedule_auto_close(self, timeout_sec):
+        try:
+            timeout_sec = float(timeout_sec)
+        except (TypeError, ValueError):
+            return
         # 0 (or any non-positive value) means keep the window open indefinitely.
         if timeout_sec <= 0:
             return
         if self.auto_close_job: self.after_cancel(self.auto_close_job)
-        self.auto_close_job = self.after(timeout_sec * 1000, self.destroy)
+        self.auto_close_job = self.after(int(timeout_sec * 1000), self.destroy)
 
 def trigger_visual_alert(template, alerts_list, flip_interval, audio_worker_callback=None, test_mode=False,
                          always_on_top=False):

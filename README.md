@@ -5,14 +5,14 @@ Monitor alerts like it's your TV.
 
 - Req [Python 3.14.10](https://www.python.org/downloads/release/python-31410/)
 - Req [eSpeak](https://github.com/espeak-ng/espeak-ng/releases) (install in default location)
-- Run `pip install -r requirements.txt`
+- Run `python -m pip install -r requirements.txt`
 - Run `python alert_monitor.py` (or double-click `run.bat`)
 
 
 ## Config
 
 ### Custom alert tone:
-- Place an audio file (WAV only) in the same folder as the script, then use the file picker to select it.
+- Place an audio file (WAV, MP3, or OGG) in the same folder as the script, then use the file picker to select it.
 
 ### Location:
 - Look and click the desired location on [this site](https://www.gps-coordinates.net/).
